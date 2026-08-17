@@ -8,7 +8,7 @@ from avfd import __version__
 from avfd.agents import ClaudeAgent, CodexAgent
 from avfd.engine import Committee, QuorumError
 from avfd.input import InputError, resolve_problem, summarize
-from avfd.models import RatificationOutcome
+from avfd.models import CommitteeRoster, RatificationOutcome
 from avfd.notes import NOTE_JSON, NOTE_MARKDOWN, ImplementationNoteError, ratify_implementation_note
 from avfd.storage import case_path
 
@@ -17,25 +17,34 @@ console = Console()
 
 
 def default_agents():
+    # Configuration, not protocol: the deliberation rules never name a provider.
     return [ClaudeAgent(), CodexAgent()]
+
+
+def print_roster(console: Console, roster: CommitteeRoster, *, title: str = "Committee in session") -> None:
+    """Show membership and participation. Both are reported; neither is inferred."""
+    table = Table(title=title)
+    table.add_column("Committee member")
+    table.add_column("Status")
+    for name in roster.voting_members:
+        participating = name in roster.participating_members
+        mark = "[green]●[/green]" if participating else "[dim]○[/dim]"
+        status = "Participating" if participating else "[dim]Unavailable[/dim]"
+        table.add_row(f"{mark} {name}", status)
+    console.print(table)
+    verdict = "READY" if roster.has_quorum else "NOT READY"
+    console.print(
+        f"Quorum: {len(roster.participating_members)} / {roster.minimum_quorum} — {verdict}"
+    )
 
 
 @app.command()
 def doctor():
     """Check committee member availability and quorum."""
-    async def run():
-        agents = default_agents()
-        table = Table(title=f"A Victory for Democracy v{__version__}")
-        table.add_column("Committee member")
-        table.add_column("Status")
-        available = 0
-        for agent in agents:
-            ok = await agent.available()
-            available += int(ok)
-            table.add_row(agent.name, "available" if ok else "unavailable")
-        console.print(table)
-        console.print(f"Quorum: {available}/2 — {'READY' if available >= 2 else 'NOT READY'}")
-    asyncio.run(run())
+    committee = Committee(default_agents(), min_quorum=2)
+    roster = asyncio.run(committee.survey())
+    console.print(f"[bold]A Victory for Democracy v{__version__}[/bold]")
+    print_roster(console, roster, title="Committee roster")
 
 
 @app.command()
@@ -50,10 +59,23 @@ def consider(
 
     With no problem given on an interactive terminal, a composer window opens.
     """
+    committee = Committee(default_agents(), max_rounds=max_rounds, min_quorum=2, root=root)
+
+    # Survey before composing: a member being absent should be known before you
+    # spend effort writing the problem, not after.
+    roster = asyncio.run(committee.survey())
+    print_roster(console, roster)
+    if not roster.has_quorum:
+        console.print(
+            f"[red]Committee quorum not met: "
+            f"{len(roster.participating_members)}/{roster.minimum_quorum} participating[/red]"
+        )
+        raise typer.Exit(2)
+
     def compose(initial: str) -> str | None:
         # Imported lazily so no command pays for the composer unless it is used.
         from avfd.gui import compose_problem
-        return compose_problem(initial)
+        return compose_problem(initial, roster=roster)
 
     try:
         # A problem given alongside --gui seeds the window rather than being discarded,
@@ -72,9 +94,8 @@ def consider(
     console.print(f"[dim]Problem: {summarize(statement)}[/dim]")
 
     async def run():
-        committee = Committee(default_agents(), max_rounds=max_rounds, min_quorum=2, root=root)
         try:
-            report = await committee.consider(statement)
+            report = await committee.consider(statement, roster=roster)
         except QuorumError as exc:
             console.print(f"[red]{exc}[/red]")
             raise typer.Exit(2)

@@ -23,10 +23,60 @@ Both must be available to meet the default quorum of two. The architecture is mo
 
 A concluded case can now be written up as a structured **Implementation Note**: what to do, under what constraints, and how to check it was done. The note is drafted once and ratified once. See [Implementation Notes](#implementation-notes) below.
 
+## Committee composition
+
+Every member is told, on every invocation, who sits on the Committee and what it is
+there to do. The governing principle:
+
+> Identity and membership are shared context. Opinions remain private until the challenge phase.
+
+Three things are kept deliberately distinct, because conflating them is how a Committee
+quietly loses a member without noticing:
+
+| | meaning |
+| --- | --- |
+| **Voting member** | configured and entitled to a vote |
+| **Participating member** | a voting member available for *this* case |
+| **Unavailable member** | a voting member absent for this case — still a member |
+
+An agent attached to AVFD is not automatically a voting member. Each carries a role
+(`Voting Committee Member`, `Non-voting Reviewer`, `Specialist Adviser`,
+`Implementation Note Drafter`), and only voting members are seated or counted toward
+quorum. Every invocation states identity, role, and authority explicitly, so an adapter
+that also does other work cannot mistake which hat it is wearing.
+
+The roster is built once per case by the engine and rendered through a single function,
+so every adapter receives the same authoritative membership rather than assembling its
+own. It is persisted with the case:
+
+```json
+"committee": {
+  "voting_members": ["claude", "codex", "gemini"],
+  "participating_members": ["claude", "codex"],
+  "unavailable_members": ["gemini"],
+  "minimum_quorum": 2
+}
+```
+
+What each phase may see:
+
+- **Proposal** — identities of the other members, but *not* their positions. Members are
+  told explicitly that opinions have been withheld, so independence is a stated
+  expectation rather than an accident of ordering.
+- **Challenge** — every other participating member's position, attributed by name, with
+  the instruction to challenge reasoning and evidence, not membership or authority.
+- **Revision** — a reminder that the member still votes, may change its mind, may adopt a
+  better argument, need not defend its original proposal, and that unresolved
+  disagreement beats artificial consensus.
+
+Provider names appear only in configuration. The deliberation protocol names no model, so
+a new adapter joins by being configured, not by editing the protocol.
+
 ### Constitutional principles
 
 1. **The matter must eventually be concluded.** Deliberation has a hard round limit (three by default). If the Committee cannot achieve a common procedural conclusion, the matter is referred to the Prime Minister.
 2. **The Committee shall avoid unintended consequences.** AVFD is advisory and read-only by design. The engine contains no implementation or repository-editing path — an Implementation Note is a document for a human, not a warrant for the Committee to edit code.
+3. **Membership is explicit.** A member absent for one case has not resigned; quorum is configurable, and losing an optional member does not crash deliberation as long as quorum holds.
 
 ## Installation
 
@@ -96,6 +146,9 @@ Every case is persisted under:
 ├── implementation-note.json   # v0.1.1, if a note was attempted
 └── implementation-note.md     # v0.1.1, only if the note was ratified
 ```
+
+`case.json` and `report.json` both carry the `committee` roster, so a case record shows
+who was entitled to vote, who actually did, and who was absent.
 
 ## Implementation Notes
 

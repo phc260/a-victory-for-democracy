@@ -88,12 +88,26 @@ PAGE = """<!doctype html>
   }}
   .done {{ text-align: center; padding: 2.5rem 1rem; }}
   .done h1 {{ margin-bottom: .5rem; }}
+  .roster {{
+    margin: 0 0 1.1rem; padding: .85rem 1rem; border: 1px solid var(--border);
+    border-radius: 10px; background: var(--bg);
+  }}
+  .roster h2 {{ margin: 0 0 .6rem; font-size: .82rem; font-weight: 600; letter-spacing: .04em;
+                text-transform: uppercase; color: var(--muted); }}
+  .roster ul {{ list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .4rem 1.5rem; }}
+  .roster li {{ display: flex; align-items: center; gap: .5rem; font-size: .92rem; }}
+  .dot {{ width: .6rem; height: .6rem; border-radius: 50%; flex: 0 0 auto; }}
+  .in .dot {{ background: #22a06b; }}
+  .out {{ color: var(--muted); }}
+  .out .dot {{ background: transparent; border: 1.5px solid var(--muted); }}
+  .roster .quorum {{ margin: .7rem 0 0; font-size: .86rem; color: var(--muted); }}
 </style>
 </head>
 <body>
 <main id="app">
   <h1>Compose a problem</h1>
   <p class="sub">The Committee advises. The Prime Minister decides.</p>
+  {roster}
   <textarea id="text" autofocus spellcheck="true"
     placeholder="Describe {hint}.">{initial}</textarea>
   <footer>
@@ -155,9 +169,38 @@ PAGE = """<!doctype html>
 """
 
 
-def render_page(url: str, initial: str = "") -> str:
+def render_roster(roster) -> str:
+    """Show who will actually vote on this case before a word is written."""
+    if roster is None:
+        return ""
+    items = []
+    for name in roster.voting_members:
+        participating = name in roster.participating_members
+        css = "in" if participating else "out"
+        status = "Participating" if participating else "Unavailable"
+        items.append(
+            f'<li class="{css}"><span class="dot"></span>'
+            f"<strong>{html.escape(name)}</strong> <span>{status}</span></li>"
+        )
+    quorum = (
+        f"Quorum: {len(roster.participating_members)} / {roster.minimum_quorum}"
+        f"{'' if roster.has_quorum else ' — not met'}"
+    )
+    return (
+        '<div class="roster"><h2>Committee in session</h2>'
+        f'<ul>{"".join(items)}</ul>'
+        f'<p class="quorum">{quorum}</p></div>'
+    )
+
+
+def render_page(url: str, initial: str = "", roster=None) -> str:
     """Build the composer page. `initial` is escaped, never interpolated raw."""
-    return PAGE.format(url=json.dumps(url), initial=html.escape(initial), hint=HINT)
+    return PAGE.format(
+        url=json.dumps(url),
+        initial=html.escape(initial),
+        hint=HINT,
+        roster=render_roster(roster),
+    )
 
 
 def _announce(url: str) -> None:
@@ -169,7 +212,9 @@ def _launch(url: str) -> None:
     webbrowser.open(url)
 
 
-def compose_problem(initial: str = "", *, launch: Callable[[str], object] | None = None) -> str | None:
+def compose_problem(
+    initial: str = "", *, launch: Callable[[str], object] | None = None, roster=None
+) -> str | None:
     """Serve a composer page on loopback and wait. Returns the text, or None if cancelled.
 
     `launch` receives the URL; injected in tests instead of opening a browser.
@@ -195,7 +240,7 @@ def compose_problem(initial: str = "", *, launch: Callable[[str], object] | None
             if not self._authorized():
                 self._send(403, b"forbidden", "text/plain; charset=utf-8")
                 return
-            page = render_page(f"/?t={token}", initial).encode("utf-8")
+            page = render_page(f"/?t={token}", initial, roster).encode("utf-8")
             self._send(200, page, "text/html; charset=utf-8")
 
         def do_POST(self):

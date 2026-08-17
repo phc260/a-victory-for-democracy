@@ -10,6 +10,43 @@ class TerminalStatus(StrEnum):
     REFERRED_TO_PRIME_MINISTER = "REFERRED_TO_PRIME_MINISTER"
 
 
+class CommitteeRole(StrEnum):
+    """What an agent is attached to AVFD *as*. Not every agent votes."""
+    VOTING_MEMBER = "Voting Committee Member"
+    NON_VOTING_REVIEWER = "Non-voting Reviewer"
+    SPECIALIST_ADVISER = "Specialist Adviser"
+    NOTE_DRAFTER = "Implementation Note Drafter"
+
+
+ADVISORY_ONLY = "Advisory only"
+
+
+class CommitteeRoster(BaseModel):
+    """Who sits on the Committee, and who actually turned up for this case.
+
+    Membership, participation, and availability are three different things and are
+    deliberately kept apart: a configured voting member may be unavailable for a
+    given case without ceasing to be a member.
+    """
+    voting_members: list[str] = []
+    participating_members: list[str] = []
+    unavailable_members: list[str] = []
+    minimum_quorum: int
+
+    @property
+    def has_quorum(self) -> bool:
+        return len(self.participating_members) >= self.minimum_quorum
+
+
+class CommitteeContext(BaseModel):
+    """The institutional context handed to one agent for one invocation."""
+    case_id: str
+    identity: str
+    role: CommitteeRole = CommitteeRole.VOTING_MEMBER
+    authority: str = ADVISORY_ONLY
+    roster: CommitteeRoster
+
+
 class Claim(BaseModel):
     statement: str
     reasoning: str
@@ -55,6 +92,8 @@ class FinalReport(BaseModel):
     participating_agents: list[str]
     recommendations: dict[str, str]
     rationale: str
+    # Optional so reports written before rosters existed still load unchanged.
+    committee: CommitteeRoster | None = None
 
 
 class RatificationOutcome(StrEnum):

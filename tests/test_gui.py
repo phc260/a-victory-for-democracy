@@ -103,3 +103,48 @@ def test_page_styles_for_both_colour_schemes():
 @pytest.mark.parametrize("fragment", ["Convene the Committee", "Cancel", "Ctrl", "Esc"])
 def test_page_offers_the_expected_controls(fragment):
     assert fragment in render_page("/?t=x")
+
+
+# --- the committee roster ---------------------------------------------------
+
+def roster(participating=("claude", "codex"), unavailable=("gemini",), quorum=2):
+    from avfd.models import CommitteeRoster
+    return CommitteeRoster(
+        voting_members=[*participating, *unavailable],
+        participating_members=list(participating),
+        unavailable_members=list(unavailable),
+        minimum_quorum=quorum,
+    )
+
+
+def test_the_page_shows_who_will_actually_vote():
+    page = render_page("/?t=x", "", roster())
+
+    assert "Committee in session" in page
+    assert "Participating" in page and "Unavailable" in page
+    panel = page.split('class="roster"')[1].split("</div>")[0]
+    assert "claude" in panel and "codex" in panel and "gemini" in panel
+    assert "Quorum: 2 / 2" in panel
+
+
+def test_an_unavailable_member_is_marked_as_such():
+    page = render_page("/?t=x", "", roster())
+    entries = page.split('class="roster"')[1].split("</ul>")[0]
+    gemini = [line for line in entries.split("<li") if "gemini" in line][0]
+    claude = [line for line in entries.split("<li") if "claude" in line][0]
+    assert 'class="out"' in gemini and "Unavailable" in gemini
+    assert 'class="in"' in claude and "Participating" in claude
+
+
+def test_a_lost_quorum_is_visible_on_the_page():
+    page = render_page("/?t=x", "", roster(participating=("claude",), unavailable=("codex", "gemini")))
+    assert "Quorum: 1 / 2 — not met" in page
+
+
+def test_member_names_are_escaped():
+    page = render_page("/?t=x", "", roster(participating=("<script>",), unavailable=()))
+    assert "<script>" not in page.split('class="roster"')[1].split("</div>")[0]
+
+
+def test_the_page_is_unchanged_when_no_roster_is_supplied():
+    assert 'class="roster"' not in render_page("/?t=x")

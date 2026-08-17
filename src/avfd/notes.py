@@ -13,6 +13,9 @@ from pathlib import Path
 from avfd import __version__
 from avfd.agents.base import Agent
 from avfd.models import (
+    CommitteeContext,
+    CommitteeRole,
+    CommitteeRoster,
     FinalReport,
     ImplementationNote,
     ImplementationNoteRecord,
@@ -100,6 +103,23 @@ def seat_members(agents: list[Agent], report: FinalReport) -> list[Agent]:
     return [by_name[n] for n in report.participating_agents]
 
 
+def roster_for(report: FinalReport) -> CommitteeRoster:
+    """The roster that decided a case.
+
+    Reports written before rosters existed carry only the participating agents; for
+    those, membership is taken to be exactly who participated, which is the only
+    claim the record actually supports.
+    """
+    if report.committee is not None:
+        return report.committee
+    return CommitteeRoster(
+        voting_members=list(report.participating_agents),
+        participating_members=list(report.participating_agents),
+        unavailable_members=[],
+        minimum_quorum=len(report.participating_agents),
+    )
+
+
 async def ratify_implementation_note(
     agents: list[Agent],
     case_id: str,
@@ -120,8 +140,19 @@ async def ratify_implementation_note(
             f"Every participating member must be available to ratify; unavailable: {', '.join(unavailable)}"
         )
 
+    roster = roster_for(report)
+
+    def context(agent, role: CommitteeRole) -> CommitteeContext:
+        return CommitteeContext(
+            case_id=report.case_id, identity=agent.name, role=role, roster=roster
+        )
+
     drafter = members[0]
-    draft = await drafter.draft_note(report.problem, report, shared)
+    # The drafter is a voting member acting in a drafting capacity; the reviews it
+    # then faces are cast as votes. The role names which hat is being worn.
+    draft = await drafter.draft_note(
+        context(drafter, CommitteeRole.NOTE_DRAFTER), report.problem, report, shared
+    )
     note = ImplementationNote(
         **draft.model_dump(),
         provenance=NoteProvenance(
@@ -137,7 +168,9 @@ async def ratify_implementation_note(
 
     # One pass, every member, no second draft.
     reviews = sorted(
-        await asyncio.gather(*(m.review_note(report.problem, note) for m in members)),
+        await asyncio.gather(*(
+            m.review_note(context(m, CommitteeRole.VOTING_MEMBER), report.problem, note) for m in members
+        )),
         key=lambda r: r.agent,
     )
     outcome = (

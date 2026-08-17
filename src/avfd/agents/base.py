@@ -3,6 +3,8 @@ from abc import ABC, abstractmethod
 from avfd.models import (
     Assessment,
     Challenge,
+    CommitteeContext,
+    CommitteeRole,
     FinalReport,
     ImplementationNote,
     NoteDraft,
@@ -13,6 +15,10 @@ from avfd.models import (
 
 
 class Agent(ABC):
+    # Attachment to AVFD does not by itself confer a vote. Adapters that advise
+    # without voting override this, and the Committee seats only voting members.
+    role: CommitteeRole = CommitteeRole.VOTING_MEMBER
+
     @property
     @abstractmethod
     def name(self) -> str: ...
@@ -21,21 +27,31 @@ class Agent(ABC):
     async def available(self) -> bool: ...
 
     @abstractmethod
-    async def propose(self, problem: str) -> Position: ...
+    async def propose(self, context: CommitteeContext, problem: str) -> Position: ...
 
     @abstractmethod
-    async def challenge(self, problem: str, positions: dict[str, Position]) -> list[Challenge]: ...
+    async def challenge(
+        self, context: CommitteeContext, problem: str, positions: dict[str, Position]
+    ) -> list[Challenge]: ...
 
     @abstractmethod
-    async def revise(self, problem: str, own: Position, challenges: list[Challenge]) -> Revision: ...
+    async def revise(
+        self, context: CommitteeContext, problem: str, own: Position, challenges: list[Challenge]
+    ) -> Revision: ...
 
     @abstractmethod
-    async def assess(self, problem: str, revisions: dict[str, Revision]) -> Assessment: ...
+    async def assess(
+        self, context: CommitteeContext, problem: str, revisions: dict[str, Revision]
+    ) -> Assessment: ...
 
     # Implementation Notes (v0.1.1). Not abstract: an agent may sit on the Committee
     # without being able to draft or ratify notes.
-    async def draft_note(self, problem: str, report: FinalReport, shared_recommendation: str) -> NoteDraft:
+    async def draft_note(
+        self, context: CommitteeContext, problem: str, report: FinalReport, shared_recommendation: str
+    ) -> NoteDraft:
         raise NotImplementedError(f"{self.name} cannot draft implementation notes")
 
-    async def review_note(self, problem: str, note: ImplementationNote) -> NoteReview:
+    async def review_note(
+        self, context: CommitteeContext, problem: str, note: ImplementationNote
+    ) -> NoteReview:
         raise NotImplementedError(f"{self.name} cannot review implementation notes")
