@@ -51,7 +51,7 @@ def consider(
     With no problem given on an interactive terminal, a composer window opens.
     """
     def compose(initial: str) -> str | None:
-        # Imported lazily so the CLI never hard-depends on Tk being present.
+        # Imported lazily so no command pays for the composer unless it is used.
         from avfd.gui import compose_problem
         return compose_problem(initial)
 

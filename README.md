@@ -65,18 +65,22 @@ ways to hand the Committee a problem, and the first match wins:
 uv run avfd consider "a short problem"        # 1. directly, as today
 uv run avfd consider --file problem.md        # 2. from a file ('-' reads stdin)
 cat problem.md | uv run avfd consider         # 3. piped in
-uv run avfd consider --gui                    # 4. in a window
+uv run avfd consider --gui                    # 4. in the composer
 ```
 
-`uv run avfd consider` with no argument opens the composer window too, so an interactive run
-never forces you to type into the shell. `Ctrl+Enter` submits, `Esc` cancels, and cancelling
-convenes nothing. A problem given alongside `--gui` seeds the window rather than being
+`uv run avfd consider` with no argument opens the composer too, so an interactive run never
+forces you to type into the shell. `Ctrl+Enter` submits, `Esc` cancels, and cancelling
+convenes nothing. A problem given alongside `--gui` seeds the composer rather than being
 discarded, so you can start a thought in the shell and finish it in the editor.
 
-The composer needs Tk. The project pins a uv-managed interpreter in `.python-version` that
-ships it, so `uv sync` gets you a working window with no system packages. If you run avfd
-under a Python without Tk, the other three input routes are unaffected and the composer
-reports the one-line fix rather than failing with a traceback.
+The composer is a local page, served by the standard library and opened in your browser — no
+desktop toolkit, no system packages, and no dependencies beyond what avfd already installs.
+It renders with your system fonts and follows your light or dark theme. The server binds
+loopback only, on an ephemeral port, and carries a single-use random token, so nothing else
+on the machine can read or answer it; it shuts down the moment you submit or cancel.
+
+Because it is just a URL, it also works over SSH: forward the port, or open the printed
+address yourself in any browser.
 
 Every case is persisted under:
 

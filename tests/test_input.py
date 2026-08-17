@@ -3,7 +3,6 @@ import sys
 
 import pytest
 
-from avfd.gui import strip_comments
 from avfd.input import InputError, GuiUnavailableError, resolve_problem, summarize
 
 
@@ -129,8 +128,3 @@ def test_summarize_reports_size_and_first_line():
 def test_summarize_truncates_a_long_first_line():
     out = summarize("x" * 500)
     assert "…" in out and len(out) < 200
-
-
-def test_strip_comments_drops_template_lines():
-    body = strip_comments("# a comment\nreal content\n  # indented comment\nmore")
-    assert body.strip() == "real content\nmore"

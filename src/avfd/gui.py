@@ -1,110 +1,232 @@
 """A window to type a problem statement into.
 
+Served as a local page rather than drawn with a desktop toolkit: the browser gives
+real system fonts and antialiased text, needs no system packages, and looks the same
+everywhere. Stdlib only.
+
 Deliberately thin: show a text box, return a string or None. All precedence and
 validation logic lives in avfd.input, so this module can be swapped for another
-toolkit without touching the CLI.
+front-end without touching the CLI.
 """
 from __future__ import annotations
 
-from avfd.input import GuiUnavailableError
+import html
+import json
+import secrets
+import sys
+import threading
+import webbrowser
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import Callable
+from urllib.parse import parse_qs, urlparse
 
-TEMPLATE = """\
-# Describe the problem for the Committee. Lines starting with '#' are ignored.
-#
-# Useful to include:
-#   - the decision you actually face, and what hangs on it
-#   - constraints that are not negotiable
-#   - what you have already tried or ruled out, and why
+HINT = "the decision you face, constraints that are not negotiable, and what you have already ruled out"
+
+PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Compose a problem — A Victory for Democracy</title>
+<style>
+  :root {{
+    color-scheme: light dark;
+    --bg: #f4f5f7; --panel: #fff; --text: #17191c; --muted: #5f6570;
+    --border: #d9dce1; --accent: #1a56db; --accent-fg: #fff; --shadow: rgba(15,20,30,.08);
+  }}
+  @media (prefers-color-scheme: dark) {{
+    :root {{
+      --bg: #131519; --panel: #1c1f24; --text: #e7e9ec; --muted: #9aa1ab;
+      --border: #2f343b; --accent: #3b82f6; --accent-fg: #0a1020; --shadow: rgba(0,0,0,.3);
+    }}
+  }}
+  * {{ box-sizing: border-box; }}
+  body {{
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, Cantarell,
+                 "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+    font-size: 16px; line-height: 1.5;
+    display: flex; align-items: center; justify-content: center; padding: 2rem 1.25rem;
+  }}
+  main {{
+    width: 100%; max-width: 820px; background: var(--panel);
+    border: 1px solid var(--border); border-radius: 14px;
+    box-shadow: 0 1px 3px var(--shadow), 0 8px 24px var(--shadow);
+    padding: 1.75rem;
+  }}
+  h1 {{ margin: 0 0 .35rem; font-size: 1.3rem; font-weight: 600; letter-spacing: -.01em; }}
+  .sub {{ margin: 0 0 1.25rem; color: var(--muted); font-size: .92rem; }}
+  textarea {{
+    width: 100%; min-height: 52vh; resize: vertical;
+    padding: 1rem 1.1rem; border: 1px solid var(--border); border-radius: 10px;
+    background: var(--bg); color: var(--text);
+    font-family: inherit; font-size: 1.02rem; line-height: 1.65;
+  }}
+  textarea:focus {{ outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }}
+  textarea::placeholder {{ color: var(--muted); opacity: .8; }}
+  footer {{ display: flex; align-items: center; gap: 1rem; margin-top: 1rem; }}
+  .count {{ color: var(--muted); font-size: .88rem; font-variant-numeric: tabular-nums; }}
+  .spacer {{ flex: 1; }}
+  /* Keep the two buttons together as one group; the hint yields space first. */
+  .actions {{ display: flex; gap: .6rem; flex: 0 0 auto; }}
+  .keys {{ flex: 0 1 auto; white-space: nowrap; overflow: hidden; }}
+  @media (max-width: 640px) {{
+    .keys {{ display: none; }}
+    footer {{ flex-wrap: wrap; }}
+  }}
+  button {{
+    font: inherit; font-size: .95rem; padding: .6rem 1.15rem; border-radius: 8px;
+    border: 1px solid var(--border); background: transparent; color: var(--text); cursor: pointer;
+  }}
+  button:hover {{ border-color: var(--muted); }}
+  button.primary {{ background: var(--accent); color: var(--accent-fg); border-color: transparent; font-weight: 550; }}
+  button.primary:hover {{ filter: brightness(1.08); }}
+  button:disabled {{ opacity: .5; cursor: default; }}
+  kbd {{
+    font: inherit; font-size: .8rem; padding: .1rem .4rem; border: 1px solid var(--border);
+    border-bottom-width: 2px; border-radius: 5px; color: var(--muted);
+  }}
+  .done {{ text-align: center; padding: 2.5rem 1rem; }}
+  .done h1 {{ margin-bottom: .5rem; }}
+</style>
+</head>
+<body>
+<main id="app">
+  <h1>Compose a problem</h1>
+  <p class="sub">The Committee advises. The Prime Minister decides.</p>
+  <textarea id="text" autofocus spellcheck="true"
+    placeholder="Describe {hint}.">{initial}</textarea>
+  <footer>
+    <span class="count" id="count"></span>
+    <span class="spacer"></span>
+    <span class="count keys"><kbd>Esc</kbd> cancel &nbsp; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> submit</span>
+    <div class="actions">
+      <button id="cancel">Cancel</button>
+      <button id="submit" class="primary">Convene the Committee</button>
+    </div>
+  </footer>
+</main>
+<script>
+  const url = {url};
+  const ta = document.getElementById('text');
+  const count = document.getElementById('count');
+  const app = document.getElementById('app');
+  let sent = false;
+
+  function tally() {{
+    const v = ta.value.trim();
+    const words = v ? v.split(/\\s+/).length : 0;
+    count.textContent = v.length + ' characters, ' + words + ' words';
+    document.getElementById('submit').disabled = words === 0;
+  }}
+
+  function finish(title, note) {{
+    app.className = 'done';
+    app.innerHTML = '<div class="done"><h1>' + title + '</h1><p class="sub">' + note + '</p></div>';
+  }}
+
+  async function send(action) {{
+    if (sent) return;
+    sent = true;
+    try {{
+      await fetch(url, {{
+        method: 'POST',
+        headers: {{'Content-Type': 'application/json'}},
+        body: JSON.stringify({{action: action, text: ta.value}})
+      }});
+    }} catch (e) {{ /* the server stops as soon as it has the answer */ }}
+    finish(action === 'submit' ? 'Received' : 'Cancelled',
+           'You can close this tab and return to your terminal.');
+  }}
+
+  document.getElementById('submit').onclick = () => send('submit');
+  document.getElementById('cancel').onclick = () => send('cancel');
+  document.addEventListener('keydown', (e) => {{
+    if (e.key === 'Escape') send('cancel');
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send('submit');
+  }});
+  ta.addEventListener('input', tally);
+  tally();
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+  ta.focus();
+</script>
+</body>
+</html>
 """
 
-TK_HINT = (
-    "The graphical composer needs Tk, which this Python lacks.\n"
-    "Fix with either:\n"
-    "  uv python pin 3.12.13   (managed interpreter, ships Tk — no sudo)\n"
-    "  sudo apt install python3-tk\n"
-    "Or supply the problem another way: as an argument, --file PATH, or on stdin."
-)
+
+def render_page(url: str, initial: str = "") -> str:
+    """Build the composer page. `initial` is escaped, never interpolated raw."""
+    return PAGE.format(url=json.dumps(url), initial=html.escape(initial), hint=HINT)
 
 
-def strip_comments(text: str) -> str:
-    """Drop template comment lines, in the manner of a git commit message."""
-    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+def _announce(url: str) -> None:
+    print(f"Composer opened at {url}", file=sys.stderr)
 
 
-def compose_problem(initial: str = "") -> str | None:
-    """Open a composer window. Returns the text, or None if cancelled."""
+def _launch(url: str) -> None:
+    _announce(url)
+    webbrowser.open(url)
+
+
+def compose_problem(initial: str = "", *, launch: Callable[[str], object] | None = None) -> str | None:
+    """Serve a composer page on loopback and wait. Returns the text, or None if cancelled.
+
+    `launch` receives the URL; injected in tests instead of opening a browser.
+    """
+    token = secrets.token_urlsafe(16)
+    state: dict[str, str | None] = {"text": None}
+    done = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def _authorized(self) -> bool:
+            given = parse_qs(urlparse(self.path).query).get("t", [""])[0]
+            return secrets.compare_digest(given, token)
+
+        def _send(self, code: int, body: bytes, content_type: str) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if not self._authorized():
+                self._send(403, b"forbidden", "text/plain; charset=utf-8")
+                return
+            page = render_page(f"/?t={token}", initial).encode("utf-8")
+            self._send(200, page, "text/html; charset=utf-8")
+
+        def do_POST(self):
+            if not self._authorized():
+                self._send(403, b"forbidden", "text/plain; charset=utf-8")
+                return
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                payload = json.loads(self.rfile.read(length) or b"{}")
+            except json.JSONDecodeError:
+                self._send(400, b"bad request", "text/plain; charset=utf-8")
+                return
+            state["text"] = payload.get("text", "") if payload.get("action") == "submit" else None
+            self._send(200, b'{"ok":true}', "application/json")
+            self.wfile.flush()
+            done.set()
+
+        def log_message(self, *args):  # keep the terminal clean
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    url = f"http://127.0.0.1:{server.server_port}/?t={token}"
+    threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        import tkinter as tk
-        from tkinter import font as tkfont
-    except ImportError as exc:  # pragma: no cover - depends on the interpreter
-        raise GuiUnavailableError(TK_HINT) from exc
-
-    result: dict[str, str | None] = {"text": None}
-
-    root = tk.Tk()
-    root.title("A Victory for Democracy — compose a problem")
-    root.geometry("860x620")
-    root.minsize(520, 360)
-
-    frame = tk.Frame(root, padx=12, pady=12)
-    frame.pack(fill="both", expand=True)
-
-    tk.Label(
-        frame,
-        text="The Committee advises. The Prime Minister decides.",
-        anchor="w",
-        fg="#666666",
-    ).pack(fill="x", pady=(0, 8))
-
-    editor = tk.Frame(frame)
-    editor.pack(fill="both", expand=True)
-
-    scroll = tk.Scrollbar(editor)
-    scroll.pack(side="right", fill="y")
-
-    text = tk.Text(
-        editor,
-        wrap="word",
-        undo=True,
-        font=tkfont.nametofont("TkTextFont"),
-        yscrollcommand=scroll.set,
-        padx=8,
-        pady=8,
-    )
-    text.pack(side="left", fill="both", expand=True)
-    scroll.config(command=text.yview)
-    text.insert("1.0", initial or TEMPLATE)
-
-    status = tk.Label(frame, text="", anchor="w", fg="#666666")
-    status.pack(fill="x", pady=(8, 0))
-
-    def update_count(_event=None):
-        body = strip_comments(text.get("1.0", "end-1c")).strip()
-        words = len(body.split())
-        status.config(text=f"{len(body)} characters, {words} words     Ctrl+Enter to submit, Esc to cancel")
-
-    def submit(_event=None):
-        result["text"] = strip_comments(text.get("1.0", "end-1c"))
-        root.destroy()
-
-    def cancel(_event=None):
-        result["text"] = None
-        root.destroy()
-
-    buttons = tk.Frame(frame)
-    buttons.pack(fill="x", pady=(10, 0))
-    tk.Button(buttons, text="Convene the Committee", command=submit, default="active").pack(side="right")
-    tk.Button(buttons, text="Cancel", command=cancel).pack(side="right", padx=(0, 8))
-
-    text.bind("<KeyRelease>", update_count)
-    root.bind("<Control-Return>", submit)
-    root.bind("<Escape>", cancel)
-    root.protocol("WM_DELETE_WINDOW", cancel)
-
-    update_count()
-    text.focus_set()
-    # Put the cursor past the template so typing starts in the right place.
-    text.mark_set("insert", "end-1c")
-    root.mainloop()
-
-    return result["text"]
+        (launch or _launch)(url)
+        # Poll so Ctrl+C stays responsive while waiting for the browser.
+        while not done.wait(0.2):
+            pass
+    except KeyboardInterrupt:
+        return None
+    finally:
+        server.shutdown()
+        server.server_close()
+    return state["text"]
