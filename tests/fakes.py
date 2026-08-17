@@ -1,5 +1,14 @@
 from avfd.agents.base import Agent
-from avfd.models import Assessment, Challenge, Claim, Position, Revision, TerminalStatus
+from avfd.models import (
+    Assessment,
+    Challenge,
+    Claim,
+    NoteDraft,
+    NoteReview,
+    Position,
+    Revision,
+    TerminalStatus,
+)
 
 
 class FakeAgent(Agent):
@@ -22,3 +31,37 @@ class FakeAgent(Agent):
 
 class UnavailableFake(FakeAgent):
     async def available(self): return False
+
+
+class NoteFake(FakeAgent):
+    """A member that can also draft and ratify implementation notes, and counts its turns."""
+
+    def __init__(self, name, recommendation="X", *, approves=True, objections=(), comment="", **kw):
+        super().__init__(name, recommendation, **kw)
+        self.approves = approves
+        self.objections = list(objections)
+        self.comment = comment
+        self.draft_calls = 0
+        self.review_calls = 0
+        self.reviewed_notes = []
+
+    async def draft_note(self, problem, report, shared_recommendation):
+        self.draft_calls += 1
+        return NoteDraft(
+            objective=f"Carry out: {shared_recommendation}",
+            required_changes=["change one", "change two"],
+            constraints=["stay advisory"],
+            acceptance_criteria=["criterion one"],
+            verification=["uv run pytest"],
+            unresolved_questions=[],
+        )
+
+    async def review_note(self, problem, note):
+        self.review_calls += 1
+        self.reviewed_notes.append(note)
+        return NoteReview(
+            agent=self.name,
+            approved=self.approves,
+            objections=list(self.objections),
+            comment=self.comment,
+        )

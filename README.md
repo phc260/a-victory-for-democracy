@@ -19,10 +19,14 @@ The initial committee contains two adapters:
 
 Both must be available to meet the default quorum of two. The architecture is model-agnostic so additional members can be added later without changing the committee protocol.
 
+## v0.1.1 — Implementation Notes
+
+A concluded case can now be written up as a structured **Implementation Note**: what to do, under what constraints, and how to check it was done. The note is drafted once and ratified once. See [Implementation Notes](#implementation-notes) below.
+
 ### Constitutional principles
 
 1. **The matter must eventually be concluded.** Deliberation has a hard round limit (three by default). If the Committee cannot achieve a common procedural conclusion, the matter is referred to the Prime Minister.
-2. **The Committee shall avoid unintended consequences.** AVFD v0.1.0 is advisory and read-only by design. The engine contains no implementation or repository-editing path.
+2. **The Committee shall avoid unintended consequences.** AVFD is advisory and read-only by design. The engine contains no implementation or repository-editing path — an Implementation Note is a document for a human, not a warrant for the Committee to edit code.
 
 ## Installation
 
@@ -61,8 +65,31 @@ Every case is persisted under:
 │   ├── challenges.json
 │   ├── revisions.json
 │   └── assessments.json
-└── report.json
+├── report.json
+├── implementation-note.json   # v0.1.1, if a note was attempted
+└── implementation-note.md     # v0.1.1, only if the note was ratified
 ```
+
+## Implementation Notes
+
+Turn a concluded case into a written brief:
+
+```bash
+uv run avfd implementation-note 20260817T022122Z
+```
+
+The procedure is deliberately narrow:
+
+- **Only unanimous cases are eligible.** A `SPLIT_RECOMMENDATION`, `INSUFFICIENT_EVIDENCE`, or `REFERRED_TO_PRIME_MINISTER` case is refused. Those are the Prime Minister's to resolve, not the Committee's to write up.
+- **Unanimity is verified, not trusted.** Before drafting, AVFD checks that the participating agents actually recorded the same final recommendation. A case labelled unanimous whose members disagree is rejected as false unanimity.
+- **One draft, one vote.** The first participating member drafts the note; it goes once to every participating member. Every member must approve. Any objection rejects it, and AVFD does not enter a revision loop — a rejected note is reported with its objections for a human to resolve.
+- **JSON is canonical.** `implementation-note.json` is the record; the Markdown is rendered deterministically from it, so the same record always yields the same document.
+
+A note carries seven things — `objective`, `required_changes`, `constraints`, `acceptance_criteria`, `verification`, `unresolved_questions`, and provenance metadata identifying the case, the drafter, and the ratifying members.
+
+Exit codes: `0` ratified, `1` rejected by the Committee, `2` refused (ineligible, unknown, or falsely unanimous case).
+
+An Implementation Note is advisory. It records what the Committee agreed so a human can act on it; it never authorizes AVFD to modify a repository.
 
 ## Protocol
 
@@ -89,11 +116,25 @@ Terminal outcomes are:
 
 The Committee must unanimously agree that deliberation can conclude and agree on the terminal status. Otherwise it continues until the hard limit and refers the matter upward.
 
+Ratification of an Implementation Note is a separate, strictly bounded procedure:
+
+```text
+concluded case (UNANIMOUS_RECOMMENDATION only)
+  ↓
+verify the shared recommendation is real
+  ↓
+one draft
+  ↓
+one review by every participating member (parallel)
+  ↓
+ratified (all approve) or rejected (any objection) — no revision round
+```
+
 ## Current CLI integration
 
 `ClaudeAgent` invokes Claude Code in non-interactive print mode. `CodexAgent` invokes `codex exec --ephemeral`; Codex's documented default for `exec` is a read-only sandbox. The adapters deliberately expect JSON-only answers from the agents and validate them with Pydantic.
 
-AVFD does not require Gemini, Antigravity, or any third provider in v0.1.0.
+AVFD does not require Gemini, Antigravity, or any third provider.
 
 ## A note on democracy
 

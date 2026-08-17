@@ -7,6 +7,9 @@ from rich.table import Table
 from avfd import __version__
 from avfd.agents import ClaudeAgent, CodexAgent
 from avfd.engine import Committee, QuorumError
+from avfd.models import RatificationOutcome
+from avfd.notes import NOTE_JSON, NOTE_MARKDOWN, ImplementationNoteError, ratify_implementation_note
+from avfd.storage import case_path
 
 app = typer.Typer(help="A Victory for Democracy — adversarial multi-agent deliberation for tangled problems.")
 console = Console()
@@ -54,6 +57,42 @@ def consider(
             console.print(f"[bold]{agent}[/bold]: {rec}")
         console.print("\n[italic]The Committee advises. The Prime Minister decides.[/italic]")
         console.print("A victory for democracy.")
+    asyncio.run(run())
+
+
+@app.command("implementation-note")
+def implementation_note(
+    case_id: str = typer.Argument(..., help="Case whose unanimous recommendation should be written up."),
+    root: Path = typer.Option(Path.cwd(), help="Directory in which .avfd case records are stored."),
+):
+    """Draft an Implementation Note for a unanimous case and put it to one ratification vote."""
+    async def run():
+        try:
+            record = await ratify_implementation_note(default_agents(), case_id, root=root)
+        except ImplementationNoteError as exc:
+            console.print(f"[red]{exc}[/red]")
+            raise typer.Exit(2)
+
+        ratified = record.outcome is RatificationOutcome.RATIFIED
+        colour = "green" if ratified else "yellow"
+        console.print(f"\n[bold {colour}]{record.outcome}[/bold {colour}]")
+        console.print(f"Case: {record.case_id} | Drafted by: {record.note.provenance.drafted_by}")
+        for review in record.reviews:
+            verdict = "approved" if review.is_approval else "objected"
+            console.print(f"[bold]{review.agent}[/bold]: {verdict}")
+            for objection in review.objections:
+                console.print(f"  - {objection}")
+
+        case_dir = case_path(root, record.case_id)
+        console.print(f"\nRecord: {case_dir / NOTE_JSON}")
+        if ratified:
+            console.print(f"Note:   {case_dir / NOTE_MARKDOWN}")
+        else:
+            console.print("[yellow]The note was not ratified. No revision round is attempted.[/yellow]")
+
+        console.print("\n[italic]The Committee advises. The Prime Minister decides.[/italic]")
+        if not ratified:
+            raise typer.Exit(1)
     asyncio.run(run())
 
 

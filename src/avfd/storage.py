@@ -9,10 +9,27 @@ def make_case_id() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def case_path(root: Path, case_id: str) -> Path:
+    """Locate a case without creating it."""
+    return root / ".avfd" / "cases" / case_id
+
+
 class CaseStore:
     def __init__(self, root: Path, case_id: str):
-        self.path = root / ".avfd" / "cases" / case_id
+        self.path = case_path(root, case_id)
         self.path.mkdir(parents=True, exist_ok=True)
+
+    def read_text(self, relative: str) -> str:
+        return (self.path / relative).read_text(encoding="utf-8")
+
+    def write_text(self, relative: str, text: str) -> None:
+        p = self.path / relative
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
 
     def write(self, relative: str, data) -> None:
         p = self.path / relative

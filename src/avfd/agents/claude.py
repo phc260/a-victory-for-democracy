@@ -2,8 +2,24 @@ from __future__ import annotations
 import json
 from avfd.agents.base import Agent
 from avfd.agents.cli_common import command_exists, extract_json, run_command
-from avfd.agents.prompting import assess_prompt, challenge_prompt, proposal_prompt, revision_prompt
-from avfd.models import Assessment, Challenge, Position, Revision
+from avfd.agents.prompting import (
+    assess_prompt,
+    challenge_prompt,
+    note_draft_prompt,
+    note_review_prompt,
+    proposal_prompt,
+    revision_prompt,
+)
+from avfd.models import (
+    Assessment,
+    Challenge,
+    FinalReport,
+    ImplementationNote,
+    NoteDraft,
+    NoteReview,
+    Position,
+    Revision,
+)
 
 
 class ClaudeAgent(Agent):
@@ -31,3 +47,10 @@ class ClaudeAgent(Agent):
 
     async def assess(self, problem: str, revisions: dict[str, Revision]) -> Assessment:
         return Assessment(agent=self.name, **(await self._ask(assess_prompt(problem, revisions))))
+
+    async def draft_note(self, problem: str, report: FinalReport, shared_recommendation: str) -> NoteDraft:
+        prompt = note_draft_prompt(problem, report, shared_recommendation)
+        return NoteDraft.model_validate(await self._ask(prompt))
+
+    async def review_note(self, problem: str, note: ImplementationNote) -> NoteReview:
+        return NoteReview(agent=self.name, **(await self._ask(note_review_prompt(problem, note))))

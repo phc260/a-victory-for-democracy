@@ -55,3 +55,52 @@ class FinalReport(BaseModel):
     participating_agents: list[str]
     recommendations: dict[str, str]
     rationale: str
+
+
+class RatificationOutcome(StrEnum):
+    RATIFIED = "RATIFIED"
+    REJECTED = "REJECTED"
+
+
+class NoteProvenance(BaseModel):
+    """Where an Implementation Note came from. Set by the engine, never by an agent."""
+    case_id: str
+    source_status: TerminalStatus
+    shared_recommendation: str
+    drafted_by: str
+    participating_agents: list[str]
+    avfd_version: str
+    generated_at: str
+
+
+class NoteDraft(BaseModel):
+    """The part of a note an agent is allowed to author."""
+    objective: str
+    required_changes: list[str] = []
+    constraints: list[str] = []
+    acceptance_criteria: list[str] = []
+    verification: list[str] = []
+    unresolved_questions: list[str] = []
+
+
+class ImplementationNote(NoteDraft):
+    provenance: NoteProvenance
+
+
+class NoteReview(BaseModel):
+    agent: str
+    approved: bool
+    objections: list[str] = []
+    comment: str = ""
+
+    @property
+    def is_approval(self) -> bool:
+        # An objection overrides a stated approval: agreement must be unqualified.
+        return self.approved and not self.objections
+
+
+class ImplementationNoteRecord(BaseModel):
+    case_id: str
+    outcome: RatificationOutcome
+    note: ImplementationNote
+    reviews: list[NoteReview] = []
