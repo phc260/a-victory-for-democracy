@@ -55,6 +55,29 @@ Convene the Committee:
 uv run avfd consider "Should this desktop application bundle its ML model or download it on first launch?"
 ```
 
+### Composing longer problems
+
+Tangled problems need paragraphs, and a shell argument is a poor place to type them — no
+newlines, no wrapping, no undo, and quoting hazards from apostrophes and `$`. There are four
+ways to hand the Committee a problem, and the first match wins:
+
+```bash
+uv run avfd consider "a short problem"        # 1. directly, as today
+uv run avfd consider --file problem.md        # 2. from a file ('-' reads stdin)
+cat problem.md | uv run avfd consider         # 3. piped in
+uv run avfd consider --gui                    # 4. in a window
+```
+
+`uv run avfd consider` with no argument opens the composer window too, so an interactive run
+never forces you to type into the shell. `Ctrl+Enter` submits, `Esc` cancels, and cancelling
+convenes nothing. A problem given alongside `--gui` seeds the window rather than being
+discarded, so you can start a thought in the shell and finish it in the editor.
+
+The composer needs Tk. The project pins a uv-managed interpreter in `.python-version` that
+ships it, so `uv sync` gets you a working window with no system packages. If you run avfd
+under a Python without Tk, the other three input routes are unaffected and the composer
+reports the one-line fix rather than failing with a traceback.
+
 Every case is persisted under:
 
 ```text

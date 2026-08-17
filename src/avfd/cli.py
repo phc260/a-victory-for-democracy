@@ -7,6 +7,7 @@ from rich.table import Table
 from avfd import __version__
 from avfd.agents import ClaudeAgent, CodexAgent
 from avfd.engine import Committee, QuorumError
+from avfd.input import InputError, resolve_problem, summarize
 from avfd.models import RatificationOutcome
 from avfd.notes import NOTE_JSON, NOTE_MARKDOWN, ImplementationNoteError, ratify_implementation_note
 from avfd.storage import case_path
@@ -39,15 +40,41 @@ def doctor():
 
 @app.command()
 def consider(
-    problem: str = typer.Argument(..., help="The tangled problem for the Committee to consider."),
+    problem: str = typer.Argument(None, help="The tangled problem for the Committee to consider."),
+    file: Path = typer.Option(None, "--file", "-f", help="Read the problem from a file ('-' for stdin)."),
+    gui: bool = typer.Option(False, "--gui", "-g", help="Compose the problem in a window."),
     max_rounds: int = typer.Option(3, min=1, max=10, help="Hard deliberation limit."),
     root: Path = typer.Option(Path.cwd(), help="Directory in which .avfd case records are stored."),
 ):
-    """Convene the Committee and submit a recommendation."""
+    """Convene the Committee and submit a recommendation.
+
+    With no problem given on an interactive terminal, a composer window opens.
+    """
+    def compose(initial: str) -> str | None:
+        # Imported lazily so the CLI never hard-depends on Tk being present.
+        from avfd.gui import compose_problem
+        return compose_problem(initial)
+
+    try:
+        # A problem given alongside --gui seeds the window rather than being discarded,
+        # so you can start a thought in the shell and finish it in the editor.
+        statement = resolve_problem(
+            problem, file=file, use_gui=gui, compose=compose, initial=problem or ""
+        )
+    except InputError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(2)
+
+    if statement is None:
+        console.print("[yellow]Cancelled. The Committee was not convened.[/yellow]")
+        raise typer.Exit(0)
+
+    console.print(f"[dim]Problem: {summarize(statement)}[/dim]")
+
     async def run():
         committee = Committee(default_agents(), max_rounds=max_rounds, min_quorum=2, root=root)
         try:
-            report = await committee.consider(problem)
+            report = await committee.consider(statement)
         except QuorumError as exc:
             console.print(f"[red]{exc}[/red]")
             raise typer.Exit(2)
