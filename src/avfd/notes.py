@@ -25,6 +25,9 @@ from avfd.models import (
     TerminalStatus,
 )
 from avfd.storage import CaseStore, case_path, utc_now_iso
+# The note flow and the vote count must agree on when two recommendations are
+# the same recommendation.
+from avfd.voting import normalize_recommendation
 
 NOTE_JSON = "implementation-note.json"
 NOTE_MARKDOWN = "implementation-note.md"
@@ -58,8 +61,6 @@ def load_report(root: Path, case_id: str) -> FinalReport:
     return FinalReport.model_validate_json(path.read_text(encoding="utf-8"))
 
 
-def normalize_recommendation(text: str) -> str:
-    return " ".join(text.split()).casefold()
 
 
 def check_eligible(report: FinalReport) -> None:

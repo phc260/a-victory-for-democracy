@@ -1,10 +1,11 @@
 from __future__ import annotations
 from enum import StrEnum
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 
 
 class TerminalStatus(StrEnum):
     UNANIMOUS_RECOMMENDATION = "UNANIMOUS_RECOMMENDATION"
+    MAJORITY_RECOMMENDATION_WITH_DISSENT = "MAJORITY_RECOMMENDATION_WITH_DISSENT"
     SPLIT_RECOMMENDATION = "SPLIT_RECOMMENDATION"
     INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
     REFERRED_TO_PRIME_MINISTER = "REFERRED_TO_PRIME_MINISTER"
@@ -32,10 +33,31 @@ class CommitteeRoster(BaseModel):
     participating_members: list[str] = []
     unavailable_members: list[str] = []
     minimum_quorum: int
+    # id -> human label, supplied by the adapters so the protocol names no provider.
+    display_names: dict[str, str] = {}
 
     @property
     def has_quorum(self) -> bool:
         return len(self.participating_members) >= self.minimum_quorum
+
+    # Derived, not stored: persisted for readers, but never able to disagree
+    # with the membership lists above.
+    @computed_field
+    @property
+    def attendance(self) -> str:
+        return f"{len(self.participating_members)}/{len(self.voting_members)}"
+
+    @computed_field
+    @property
+    def degraded(self) -> bool:
+        """A seat is empty. The Committee still sits, but not at full strength."""
+        return bool(self.unavailable_members)
+
+    def label(self, member: str) -> str:
+        return self.display_names.get(member, member)
+
+    def labels(self, members: list[str]) -> list[str]:
+        return [self.label(m) for m in members]
 
 
 class CommitteeContext(BaseModel):
@@ -84,6 +106,19 @@ class Assessment(BaseModel):
     rationale: str
 
 
+class VoteTally(BaseModel):
+    """How the participating members' final recommendations fell.
+
+    Dissent is recorded, not resolved: a member is never asked to abandon its
+    position so the Committee can present a tidier result.
+    """
+    majority_members: list[str] = []
+    dissenting_members: list[str] = []
+    majority_recommendation: str | None = None
+    dissenting_recommendations: dict[str, str] = {}
+    unanimous: bool = False
+
+
 class FinalReport(BaseModel):
     case_id: str
     problem: str
@@ -94,6 +129,9 @@ class FinalReport(BaseModel):
     rationale: str
     # Optional so reports written before rosters existed still load unchanged.
     committee: CommitteeRoster | None = None
+    tally: VoteTally | None = None
+    # Objections the dissenting members left standing, kept with the dissent.
+    dissent_objections: list[str] = []
 
 
 class RatificationOutcome(StrEnum):

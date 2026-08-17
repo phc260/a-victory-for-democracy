@@ -24,6 +24,7 @@ from avfd.models import (
 
 class CodexAgent(Agent):
     name = "codex"
+    display_name = "Codex"
 
     async def available(self) -> bool:
         return await command_exists("codex")

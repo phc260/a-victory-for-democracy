@@ -13,8 +13,8 @@ RULES = """You are a member of a deliberative committee. You advise; you do not 
 # Phase instructions. Kept as named constants so the protocol reads in one place
 # and no adapter can quietly reword what the Committee is told.
 INDEPENDENCE = (
-    "You know the identities of the other Committee members, but you must form your "
-    "initial position independently. Their current opinions have not been provided to you."
+    "You know the identities of the other Committee members, but their current "
+    "positions have not been provided. Form your initial position independently."
 )
 CROSS_EXAMINATION = (
     "Challenge the reasoning and evidence of the other Committee members. "
@@ -33,7 +33,7 @@ MEMBERSHIP_RULE = (
 
 
 def _bullets(names: list[str]) -> str:
-    return "\n".join(f"- {name}" for name in names) if names else "- (none)"
+    return "\n".join(f"- {name}" for name in names) if names else "- None"
 
 
 def committee_context_block(context: CommitteeContext) -> str:
@@ -43,19 +43,28 @@ def committee_context_block(context: CommitteeContext) -> str:
     roster rather than constructing its own interpretation of who is present.
     """
     roster = context.roster
+    degraded = (
+        "\nCOMMITTEE STATUS: DEGRADED\n"
+        "A seat is empty for this case. Agreement among those present is not\n"
+        "agreement of the full Committee, and must not be presented as such.\n"
+        if roster.degraded else ""
+    )
     return (
         "COMMITTEE CONTEXT\n\n"
         f"Case: {context.case_id}\n\n"
-        f"Voting members:\n{_bullets(roster.voting_members)}\n\n"
-        f"Participating members:\n{_bullets(roster.participating_members)}\n\n"
-        f"Unavailable members:\n{_bullets(roster.unavailable_members)}\n\n"
-        f"Your identity:\n- {context.identity}\n\n"
+        f"Voting Committee:\n{_bullets(roster.labels(roster.voting_members))}\n\n"
+        f"Your identity:\n- {roster.label(context.identity)}\n\n"
         f"Your role:\n- {context.role}\n\n"
         f"Authority:\n- {context.authority}\n\n"
-        f"Minimum quorum:\n- {roster.minimum_quorum}\n\n"
+        f"Participating:\n{_bullets(roster.labels(roster.participating_members))}\n\n"
+        f"Unavailable:\n{_bullets(roster.labels(roster.unavailable_members))}\n\n"
+        f"Attendance:\n- {roster.attendance}\n\n"
+        f"Minimum quorum:\n- {roster.minimum_quorum}\n"
+        f"{degraded}\n"
         "You are one voting member of this Committee.\n"
         "The other voting members are independent peers.\n\n"
-        f"{MEMBERSHIP_RULE}\n"
+        f"{MEMBERSHIP_RULE}\n\n"
+        "The Committee advises.\nThe Prime Minister decides.\n"
     )
 
 
@@ -67,19 +76,20 @@ def proposal_prompt(context: CommitteeContext, problem: str) -> str:
     return _preamble(context) + f'''\n{INDEPENDENCE}\n\nProblem:\n{problem}\n\nReturn: {{"recommendation": str, "claims": [{{"statement": str, "reasoning": str, "confidence": 0..1}}], "assumptions": [str], "risks": [str], "uncertainties": [str]}}'''
 
 
-def other_positions_block(positions: dict[str, Position], identity: str) -> str:
+def other_positions_block(positions: dict[str, Position], context: CommitteeContext) -> str:
     """Attribute each position to the member who submitted it."""
-    others = {name: p for name, p in positions.items() if name != identity}
+    others = {name: p for name, p in positions.items() if name != context.identity}
     if not others:
         return "OTHER COMMITTEE POSITIONS\n\n(none submitted)\n"
     sections = "\n\n".join(
-        f"{name}:\n{json.dumps(position.model_dump(), indent=2)}" for name, position in others.items()
+        f"{context.roster.label(name)}:\n{json.dumps(position.model_dump(), indent=2)}"
+        for name, position in others.items()
     )
     return f"OTHER COMMITTEE POSITIONS\n\n{sections}\n"
 
 
 def challenge_prompt(context: CommitteeContext, problem: str, positions: dict[str, Position]) -> str:
-    block = other_positions_block(positions, context.identity)
+    block = other_positions_block(positions, context)
     return _preamble(context) + f'''\n{CROSS_EXAMINATION}\n\nProblem:\n{problem}\n\n{block}\nChallenge material weaknesses. Return: {{"challenges": [{{"target_agent": str, "target_claim": str, "objection": str, "severity": str, "evidence": [str]}}]}}'''
 
 

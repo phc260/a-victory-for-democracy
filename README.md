@@ -12,18 +12,27 @@ A Victory for Democracy (`avfd`) convenes independent AI agents, asks each to fo
 
 ## v0.1.0 — Committee Room
 
-The initial committee contains two adapters:
-
-- Claude Code CLI (`claude`)
-- Codex CLI (`codex`)
-
-Both must be available to meet the default quorum of two. The architecture is model-agnostic so additional members can be added later without changing the committee protocol.
+The initial committee contained two adapters, Claude Code and Codex. v0.1.2 seats the
+third member, Gemini. See [The Committee](#the-committee).
 
 ## v0.1.1 — Implementation Notes
 
 A concluded case can now be written up as a structured **Implementation Note**: what to do, under what constraints, and how to check it was done. The note is drafted once and ratified once. See [Implementation Notes](#implementation-notes) below.
 
-## Committee composition
+## The Committee
+
+For v0.x the Committee is deliberately fixed at three members:
+
+| Member | CLI | Role |
+| --- | --- | --- |
+| **Claude Code** | `claude` | Voting Committee Member |
+| **Codex** | `codex` | Voting Committee Member |
+| **Gemini** | `gemini` | Voting Committee Member |
+
+All three are independent peers with advisory authority. This is a product decision, not
+a technical limit: the `Agent` abstraction stays extensible so a fourth seat costs nothing
+later, but v0.x is a small recognizable institution rather than a general multi-agent
+framework. No further candidates are configured.
 
 Every member is told, on every invocation, who sits on the Committee and what it is
 there to do. The governing principle:
@@ -54,9 +63,14 @@ own. It is persisted with the case:
   "voting_members": ["claude", "codex", "gemini"],
   "participating_members": ["claude", "codex"],
   "unavailable_members": ["gemini"],
-  "minimum_quorum": 2
+  "minimum_quorum": 2,
+  "attendance": "2/3",
+  "degraded": true
 }
 ```
+
+`attendance` and `degraded` are derived from the membership lists rather than stored
+independently, so a record can never claim an attendance its own roster contradicts.
 
 What each phase may see:
 
@@ -71,6 +85,47 @@ What each phase may see:
 
 Provider names appear only in configuration. The deliberation protocol names no model, so
 a new adapter joins by being configured, not by editing the protocol.
+
+### Full and degraded sessions
+
+Any member may be absent — install, authentication, quota, API, or CLI failure. Gemini is
+the most likely. That is an ordinary degraded session, not an error:
+
+```text
+COMMITTEE STATUS: DEGRADED
+
+● Claude Code    Participating
+● Codex          Participating
+○ Gemini         Unavailable
+
+Attendance: 2/3
+```
+
+A member whose CLI dies *mid-case* is dropped the same way and deliberation continues,
+provided quorum survives. Below quorum — fewer than two — the Committee does not sit.
+
+Agreement among two present members is recorded as a 2/3 degraded session and is never
+presented as a finding of the full Committee. The distinction is carried in the record,
+the terminal, and the GUI.
+
+### Outcomes
+
+Status is counted from the members' final recommendations rather than asked for, so a
+dissent cannot be reported away:
+
+| Vote | Status |
+| --- | --- |
+| 3–0 | `UNANIMOUS_RECOMMENDATION` |
+| 2–1 | `MAJORITY_RECOMMENDATION_WITH_DISSENT` |
+| no majority (1–1–1, or an even split) | `SPLIT_RECOMMENDATION` |
+
+`INSUFFICIENT_EVIDENCE` and `REFERRED_TO_PRIME_MINISTER` remain the members' own
+judgement to declare, and are preserved as they were.
+
+A 2–1 result keeps the dissent in full — the dissenting member's recommendation and its
+unresolved objections are reported alongside the majority, in the terminal and on the
+case's `outcome.html` page. No member is asked to abandon its position to manufacture
+unanimity. **Dissent is part of the output, not a protocol failure.**
 
 ### Constitutional principles
 
@@ -144,7 +199,8 @@ Every case is persisted under:
 │   └── assessments.json
 ├── report.json
 ├── implementation-note.json   # v0.1.1, if a note was attempted
-└── implementation-note.md     # v0.1.1, only if the note was ratified
+├── implementation-note.md     # v0.1.1, only if the note was ratified
+└── outcome.html               # voting alignment, readable in a browser
 ```
 
 `case.json` and `report.json` both carry the `committee` roster, so a case record shows
@@ -214,7 +270,11 @@ ratified (all approve) or rejected (any objection) — no revision round
 
 `ClaudeAgent` invokes Claude Code in non-interactive print mode. `CodexAgent` invokes `codex exec --ephemeral`; Codex's documented default for `exec` is a read-only sandbox. The adapters deliberately expect JSON-only answers from the agents and validate them with Pydantic.
 
-AVFD does not require Gemini, Antigravity, or any third provider.
+`GeminiAgent` invokes the documented non-interactive form `gemini -p <prompt>`. No
+structured-output flag is passed, because support varies by release and the shared JSON
+extraction already recovers an object from surrounding prose — the adapter works across
+versions instead of failing on an unrecognized argument. If `gemini` is absent or
+unauthenticated, the Committee sits 2/3 rather than failing.
 
 ## A note on democracy
 

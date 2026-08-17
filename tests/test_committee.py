@@ -130,9 +130,9 @@ def test_context_block_states_identity_role_and_authority():
 
 def test_context_block_distinguishes_membership_from_participation():
     block = committee_context_block(context())
-    voting = block.split("Voting members:")[1].split("Participating members:")[0]
-    participating = block.split("Participating members:")[1].split("Unavailable members:")[0]
-    unavailable = block.split("Unavailable members:")[1].split("Your identity:")[0]
+    voting = block.split("Voting Committee:")[1].split("Your identity:")[0]
+    participating = block.split("Participating:")[1].split("Unavailable:")[0]
+    unavailable = block.split("Unavailable:")[1].split("Attendance:")[0]
 
     assert "gemini" in voting, "an unavailable member is still a voting member"
     assert "gemini" not in participating
@@ -147,7 +147,7 @@ def test_context_block_carries_the_case_id():
 def test_an_existing_member_is_recognizable_as_one():
     """A member reading its context can tell that a peer is already seated."""
     block = committee_context_block(context(identity="claude"))
-    assert "codex" in block.split("Voting members:")[1].split("Your identity:")[0]
+    assert "codex" in block.split("Voting Committee:")[1].split("Your identity:")[0]
     assert "Do not propose an existing Committee member as a new candidate" in block
 
 
@@ -171,8 +171,8 @@ def test_proposal_prompt_knows_identities_but_holds_no_positions():
     prompt = proposal_prompt(context(identity="claude"), "the problem")
 
     assert "codex" in prompt, "identities are shared context"
-    assert "form your initial position independently" in prompt
-    assert "Their current opinions have not been provided to you." in prompt
+    assert "Form your initial position independently" in prompt
+    assert "their current positions have not been provided" in prompt
     assert "OTHER COMMITTEE POSITIONS" not in prompt
     # The response schema legitimately mentions "recommendation"; what must never
     # appear is another member's actual content.
@@ -274,12 +274,12 @@ async def test_membership_survives_case_persistence(tmp_path):
     case_dir = tmp_path / ".avfd" / "cases" / report.case_id
 
     saved_case = json.loads((case_dir / "case.json").read_text())["committee"]
-    assert saved_case == {
-        "voting_members": ["a", "b", "c"],
-        "participating_members": ["a", "b"],
-        "unavailable_members": ["c"],
-        "minimum_quorum": 2,
-    }
+    assert saved_case["voting_members"] == ["a", "b", "c"]
+    assert saved_case["participating_members"] == ["a", "b"]
+    assert saved_case["unavailable_members"] == ["c"]
+    assert saved_case["minimum_quorum"] == 2
+    assert saved_case["attendance"] == "2/3", "attendance is recorded, not recomputed by readers"
+    assert saved_case["degraded"] is True
 
     saved_report = json.loads((case_dir / "report.json").read_text())["committee"]
     assert saved_report == saved_case, "the report carries the same roster as the case"

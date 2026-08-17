@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "a-victory-for-democracy"
-version = "0.1.1"
+version = "0.1.2"
 description = "Adversarial multi-agent deliberation for tangled problems."
 readme = "README.md"
 requires-python = ">=3.11"

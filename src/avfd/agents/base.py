@@ -18,10 +18,16 @@ class Agent(ABC):
     # Attachment to AVFD does not by itself confer a vote. Adapters that advise
     # without voting override this, and the Committee seats only voting members.
     role: CommitteeRole = CommitteeRole.VOTING_MEMBER
+    # Human label for output; falls back to the identifier used in records.
+    display_name: str | None = None
 
     @property
     @abstractmethod
     def name(self) -> str: ...
+
+    @property
+    def label(self) -> str:
+        return self.display_name or self.name
 
     @abstractmethod
     async def available(self) -> bool: ...

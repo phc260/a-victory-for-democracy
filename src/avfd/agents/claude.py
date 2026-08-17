@@ -25,6 +25,7 @@ from avfd.models import (
 
 class ClaudeAgent(Agent):
     name = "claude"
+    display_name = "Claude Code"
 
     async def available(self) -> bool:
         return await command_exists("claude")

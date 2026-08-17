@@ -124,7 +124,7 @@ def test_the_page_shows_who_will_actually_vote():
     assert "Participating" in page and "Unavailable" in page
     panel = page.split('class="roster"')[1].split("</div>")[0]
     assert "claude" in panel and "codex" in panel and "gemini" in panel
-    assert "Quorum: 2 / 2" in panel
+    assert "Attendance: 2/3" in panel
 
 
 def test_an_unavailable_member_is_marked_as_such():
@@ -138,7 +138,7 @@ def test_an_unavailable_member_is_marked_as_such():
 
 def test_a_lost_quorum_is_visible_on_the_page():
     page = render_page("/?t=x", "", roster(participating=("claude",), unavailable=("codex", "gemini")))
-    assert "Quorum: 1 / 2 — not met" in page
+    assert "QUORUM LOST" in page
 
 
 def test_member_names_are_escaped():

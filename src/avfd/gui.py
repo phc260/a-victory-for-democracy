@@ -101,6 +101,13 @@ PAGE = """<!doctype html>
   .out {{ color: var(--muted); }}
   .out .dot {{ background: transparent; border: 1.5px solid var(--muted); }}
   .roster .quorum {{ margin: .7rem 0 0; font-size: .86rem; color: var(--muted); }}
+  .badge {{
+    font-size: .68rem; font-weight: 700; letter-spacing: .06em; padding: .15rem .45rem;
+    border-radius: 5px; margin-left: .5rem; vertical-align: middle;
+  }}
+  .badge.full {{ background: rgba(34,160,107,.16); color: #22a06b; }}
+  .badge.degraded {{ background: rgba(214,146,17,.18); color: #d69211; }}
+  .badge.lost {{ background: rgba(214,60,60,.18); color: #d63c3c; }}
 </style>
 </head>
 <body>
@@ -180,16 +187,18 @@ def render_roster(roster) -> str:
         status = "Participating" if participating else "Unavailable"
         items.append(
             f'<li class="{css}"><span class="dot"></span>'
-            f"<strong>{html.escape(name)}</strong> <span>{status}</span></li>"
+            f"<strong>{html.escape(roster.label(name))}</strong> <span>{status}</span></li>"
         )
-    quorum = (
-        f"Quorum: {len(roster.participating_members)} / {roster.minimum_quorum}"
-        f"{'' if roster.has_quorum else ' — not met'}"
-    )
+    if not roster.has_quorum:
+        badge = '<span class="badge lost">QUORUM LOST</span>'
+    elif roster.degraded:
+        badge = '<span class="badge degraded">DEGRADED</span>'
+    else:
+        badge = '<span class="badge full">FULL</span>'
     return (
-        '<div class="roster"><h2>Committee in session</h2>'
+        f'<div class="roster"><h2>Committee in session {badge}</h2>'
         f'<ul>{"".join(items)}</ul>'
-        f'<p class="quorum">{quorum}</p></div>'
+        f'<p class="quorum">Attendance: {roster.attendance}</p></div>'
     )
 
 
@@ -200,6 +209,86 @@ def render_page(url: str, initial: str = "", roster=None) -> str:
         initial=html.escape(initial),
         hint=HINT,
         roster=render_roster(roster),
+    )
+
+
+OUTCOME_PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{status} — case {case_id}</title>
+<style>{css}</style>
+</head>
+<body>
+<main>
+  <h1>{status_label}</h1>
+  <p class="sub">Case {case_id} &middot; {rounds} round(s)</p>
+  {roster}
+  {alignment}
+  {body}
+  <p class="sub" style="margin-top:1.5rem">The Committee advises. The Prime Minister decides.</p>
+</main>
+</body>
+</html>
+"""
+
+
+def _outcome_css() -> str:
+    """Reuse the composer's styling so both pages read as one product."""
+    return PAGE.split("<style>")[1].split("</style>")[0].replace("{{", "{").replace("}}", "}")
+
+
+def _block(title: str, body: str) -> str:
+    return f'<div class="roster"><h2>{title}</h2>{body}</div>'
+
+
+def render_outcome_page(report) -> str:
+    """Render the final voting alignment: who agreed, who dissented, and on what."""
+    roster = report.committee
+    label = roster.label if roster else (lambda n: n)
+    tally = report.tally
+
+    alignment = ""
+    if tally and tally.majority_members and tally.dissenting_members:
+        majority = ", ".join(html.escape(label(m)) for m in tally.majority_members)
+        dissent = ", ".join(html.escape(label(m)) for m in tally.dissenting_members)
+        alignment = _block(
+            "Voting alignment",
+            f"<p><strong>Majority:</strong> {majority}</p>"
+            f"<p><strong>Dissent:</strong> {dissent}</p>",
+        )
+    elif tally and tally.unanimous:
+        members = ", ".join(html.escape(label(m)) for m in tally.majority_members)
+        alignment = _block("Voting alignment", f"<p><strong>Unanimous:</strong> {members}</p>")
+
+    parts = []
+    if tally and tally.majority_recommendation:
+        parts.append(
+            f"<h2>Majority recommendation</h2><p>{html.escape(tally.majority_recommendation)}</p>"
+        )
+    for member, recommendation in (tally.dissenting_recommendations if tally else {}).items():
+        parts.append(
+            f"<h2>Dissenting recommendation — {html.escape(label(member))}</h2>"
+            f"<p>{html.escape(recommendation)}</p>"
+        )
+    if not parts:
+        for member, recommendation in report.recommendations.items():
+            parts.append(f"<h2>{html.escape(label(member))}</h2><p>{html.escape(recommendation)}</p>")
+    if report.dissent_objections:
+        items = "".join(f"<li>{html.escape(o)}</li>" for o in report.dissent_objections)
+        parts.append(f"<h2>Material objections raised by dissent</h2><ul>{items}</ul>")
+
+    return OUTCOME_PAGE.format(
+        css=_outcome_css() + "\n  h2 { font-size: 1rem; margin: 1.4rem 0 .4rem; }\n"
+            "  main { max-width: 820px; margin: 2rem auto; }\n  ul { padding-left: 1.2rem; }",
+        status=html.escape(str(report.status)),
+        status_label=html.escape(str(report.status).replace("_", " ").title()),
+        case_id=html.escape(report.case_id),
+        rounds=report.rounds,
+        roster=render_roster(roster),
+        alignment=alignment,
+        body="".join(parts),
     )
 
 
