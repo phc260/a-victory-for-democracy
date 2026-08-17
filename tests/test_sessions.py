@@ -1,4 +1,9 @@
-"""The v0.x Committee: Claude Code, Codex, Gemini — full, degraded, and divided."""
+"""Committee sessions: full, degraded, and divided.
+
+The seated Committee is currently Claude Code and Codex. Gemini is implemented and
+tested here as a third member because the engine must handle a third seat correctly
+the moment it is added — majority-with-dissent needs three to mean anything.
+"""
 import json
 
 import pytest
@@ -25,13 +30,36 @@ def committee(agents, tmp_path, **kw):
     return Committee(agents, min_quorum=2, root=tmp_path, **kw)
 
 
-# --- 1. the intended Committee ----------------------------------------------
+# --- 1. the seated Committee -------------------------------------------------
 
-def test_the_default_committee_is_exactly_three_members():
+def test_the_seated_committee_is_claude_and_codex():
+    """Two members while there is no Gemini subscription."""
     agents = default_agents()
-    assert [a.name for a in agents] == ["claude", "codex", "gemini"]
-    assert [a.label for a in agents] == ["Claude Code", "Codex", "Gemini"]
+    assert [a.name for a in agents] == ["claude", "codex"]
+    assert [a.label for a in agents] == ["Claude Code", "Codex"]
     assert all(a.role.value == "Voting Committee Member" for a in agents)
+
+
+def test_a_two_member_session_is_full_not_degraded():
+    """An unseated member must not make every session look like a lost seat."""
+    roster = CommitteeRoster(
+        voting_members=["claude", "codex"],
+        participating_members=["claude", "codex"],
+        unavailable_members=[],
+        minimum_quorum=2,
+    )
+    assert roster.attendance == "2/2"
+    assert roster.degraded is False
+    assert "DEGRADED" not in render_page("/?t=x", "", roster)
+    assert "FULL" in render_page("/?t=x", "", roster)
+
+
+def test_gemini_is_ready_to_seat_without_further_change():
+    """Seating Gemini later is adding it to default_agents(), nothing more."""
+    gemini = GeminiAgent()
+    assert gemini.name == "gemini" and gemini.label == "Gemini"
+    assert gemini.role.value == "Voting Committee Member"
+    assert gemini not in default_agents()
 
 
 def test_the_gemini_adapter_uses_a_documented_non_interactive_form():

@@ -17,9 +17,14 @@ console = Console()
 
 
 def default_agents():
-    # The v0.x Committee: three members, fixed. Configuration, not protocol —
-    # the deliberation rules themselves never name a provider.
-    return [ClaudeAgent(), CodexAgent(), GeminiAgent()]
+    # The seated Committee. Configuration, not protocol — the deliberation rules
+    # themselves never name a provider.
+    #
+    # Gemini is implemented and ready (see agents/gemini.py) but is not seated
+    # while there is no subscription: seating it would report every session as a
+    # degraded 2/3 rather than a full Committee of two. To seat it, add
+    # GeminiAgent() here — nothing else needs to change.
+    return [ClaudeAgent(), CodexAgent()]
 
 
 def print_roster(console: Console, roster: CommitteeRoster, *, title: str = "Committee in session") -> None:

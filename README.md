@@ -12,8 +12,8 @@ A Victory for Democracy (`avfd`) convenes independent AI agents, asks each to fo
 
 ## v0.1.0 — Committee Room
 
-The initial committee contained two adapters, Claude Code and Codex. v0.1.2 seats the
-third member, Gemini. See [The Committee](#the-committee).
+The Committee is Claude Code and Codex. A Gemini adapter exists but is not seated yet.
+See [The Committee](#the-committee).
 
 ## v0.1.1 — Implementation Notes
 
@@ -21,18 +21,24 @@ A concluded case can now be written up as a structured **Implementation Note**: 
 
 ## The Committee
 
-For v0.x the Committee is deliberately fixed at three members:
+For v0.x the Committee is deliberately small and fixed. Currently **two members are
+seated**:
 
-| Member | CLI | Role |
+| Member | CLI | Status |
 | --- | --- | --- |
 | **Claude Code** | `claude` | Voting Committee Member |
 | **Codex** | `codex` | Voting Committee Member |
-| **Gemini** | `gemini` | Voting Committee Member |
+| **Gemini** | `gemini` | implemented, not seated — awaiting a subscription |
 
-All three are independent peers with advisory authority. This is a product decision, not
-a technical limit: the `Agent` abstraction stays extensible so a fourth seat costs nothing
-later, but v0.x is a small recognizable institution rather than a general multi-agent
-framework. No further candidates are configured.
+Seated members are independent peers with advisory authority. This is a product decision,
+not a technical limit: v0.x is a small recognizable institution rather than a general
+multi-agent framework, and no further candidates are configured.
+
+The Gemini adapter is complete and tested. It is left out of `default_agents()` because a
+configured-but-absent member would make every session report as a degraded 2/3 instead of
+a full Committee of two. Seating it later is adding `GeminiAgent()` to that one list —
+the protocol, engine, and outcome semantics already handle a third seat, including
+majority-with-dissent.
 
 Every member is told, on every invocation, who sits on the Committee and what it is
 there to do. The governing principle:
@@ -60,12 +66,12 @@ own. It is persisted with the case:
 
 ```json
 "committee": {
-  "voting_members": ["claude", "codex", "gemini"],
+  "voting_members": ["claude", "codex"],
   "participating_members": ["claude", "codex"],
-  "unavailable_members": ["gemini"],
+  "unavailable_members": [],
   "minimum_quorum": 2,
-  "attendance": "2/3",
-  "degraded": true
+  "attendance": "2/2",
+  "degraded": false
 }
 ```
 
@@ -88,8 +94,17 @@ a new adapter joins by being configured, not by editing the protocol.
 
 ### Full and degraded sessions
 
-Any member may be absent — install, authentication, quota, API, or CLI failure. Gemini is
-the most likely. That is an ordinary degraded session, not an error:
+A full session is every seated member present:
+
+```text
+● Claude Code    Participating
+● Codex          Participating
+
+Attendance: 2/2
+```
+
+Any member may be absent — install, authentication, quota, API, or CLI failure. With a
+third seat filled, that is an ordinary degraded session rather than an error:
 
 ```text
 COMMITTEE STATUS: DEGRADED
@@ -102,11 +117,13 @@ Attendance: 2/3
 ```
 
 A member whose CLI dies *mid-case* is dropped the same way and deliberation continues,
-provided quorum survives. Below quorum — fewer than two — the Committee does not sit.
+provided quorum survives. Below quorum — fewer than two — the Committee does not sit. With
+two members seated and a quorum of two, any absence therefore stops the Committee; the
+degraded path becomes available as soon as a third member is seated.
 
-Agreement among two present members is recorded as a 2/3 degraded session and is never
-presented as a finding of the full Committee. The distinction is carried in the record,
-the terminal, and the GUI.
+Agreement among a partial Committee is recorded with its attendance and is never presented
+as a finding of the full Committee. The distinction is carried in the record, the terminal,
+and the GUI.
 
 ### Outcomes
 
@@ -115,9 +132,13 @@ dissent cannot be reported away:
 
 | Vote | Status |
 | --- | --- |
-| 3–0 | `UNANIMOUS_RECOMMENDATION` |
-| 2–1 | `MAJORITY_RECOMMENDATION_WITH_DISSENT` |
-| no majority (1–1–1, or an even split) | `SPLIT_RECOMMENDATION` |
+| all members agree (2–0, or 3–0) | `UNANIMOUS_RECOMMENDATION` |
+| a strict majority with a dissenter (2–1) | `MAJORITY_RECOMMENDATION_WITH_DISSENT` |
+| no majority (an even split, or 1–1–1) | `SPLIT_RECOMMENDATION` |
+
+With two members seated, a disagreement is a `SPLIT_RECOMMENDATION` — two members cannot
+produce a majority. `MAJORITY_RECOMMENDATION_WITH_DISSENT` becomes reachable when a third
+member is seated.
 
 `INSUFFICIENT_EVIDENCE` and `REFERRED_TO_PRIME_MINISTER` remain the members' own
 judgement to declare, and are preserved as they were.
@@ -270,11 +291,12 @@ ratified (all approve) or rejected (any objection) — no revision round
 
 `ClaudeAgent` invokes Claude Code in non-interactive print mode. `CodexAgent` invokes `codex exec --ephemeral`; Codex's documented default for `exec` is a read-only sandbox. The adapters deliberately expect JSON-only answers from the agents and validate them with Pydantic.
 
-`GeminiAgent` invokes the documented non-interactive form `gemini -p <prompt>`. No
-structured-output flag is passed, because support varies by release and the shared JSON
-extraction already recovers an object from surrounding prose — the adapter works across
-versions instead of failing on an unrecognized argument. If `gemini` is absent or
-unauthenticated, the Committee sits 2/3 rather than failing.
+`GeminiAgent` is written but not seated. It invokes the documented non-interactive form
+`gemini -p <prompt>`. No structured-output flag is passed, because support varies by
+release and the shared JSON extraction already recovers an object from surrounding prose —
+the adapter works across versions instead of failing on an unrecognized argument. Once
+seated, an absent or unauthenticated `gemini` leaves the Committee sitting 2/3 rather
+than failing.
 
 ## A note on democracy
 
