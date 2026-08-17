@@ -27,16 +27,14 @@ Both must be available to meet the default quorum of two. The architecture is mo
 ## Installation
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate   # Windows: .venv\\Scripts\\activate
-pip install -e .
+uv sync
 ```
 
-For development:
+For development (installs the `dev` extra and runs the test suite):
 
 ```bash
-pip install -e '.[dev]'
-pytest -q
+uv sync --extra dev
+uv run pytest -q
 ```
 
 ## Usage
@@ -44,13 +42,13 @@ pytest -q
 Check quorum:
 
 ```bash
-avfd doctor
+uv run avfd doctor
 ```
 
 Convene the Committee:
 
 ```bash
-avfd consider "Should this desktop application bundle its ML model or download it on first launch?"
+uv run avfd consider "Should this desktop application bundle its ML model or download it on first launch?"
 ```
 
 Every case is persisted under:
