@@ -89,6 +89,23 @@ chamber — useful where your entitlement is a subscription rather than separate
 access. Claude Code is the same provider *with* a harness, which is why the two sit in
 different chambers and never stand in for each other.
 
+`ant` is the CLI for the Claude Developer Platform, so AVFD talks to it the way it would
+talk to the API — one user message, a model, a token ceiling:
+
+```bash
+ant messages create --model claude-opus-5 --max-tokens 8192 \
+    --message '{"role": "user", "content": "..."}'
+```
+
+> **It bills the Anthropic API.** A Claude subscription does not cover it. If `doctor` shows
+> it attached but every sitting fails with *"Your credit balance is too low"*, that is
+> billing rather than configuration — the CLI is installed, authenticated, and reaching the
+> API correctly. `ant auth status` shows who you are logged in as.
+
+It also installs into the Go bin directory, which is on an interactive shell's `PATH` and
+often not on a script's. Point AVFD at it directly if `doctor` says *not installed* while
+your terminal disagrees.
+
 **`ant` is identified before it is attached.** Apache Ant, the Java build tool, has carried
 that executable name since 2000, and a Committee member that answers every prompt with a
 usage message is worse than no member at all. AVFD asks the command what it is and attaches
@@ -102,12 +119,12 @@ you are in:
 | `unrecognized command named ant` | something is there, and it did not identify itself; not attached |
 | `not installed` | nothing on the `PATH` |
 
-Two environment variables configure it, so a change in the CLI's surface costs a line rather
-than a patch:
+Three environment variables configure it:
 
 ```bash
-export AVFD_ANT_COMMAND=ant            # the executable to run
-export AVFD_ANT_ARGV="-p {prompt}"     # how the prompt is passed; {prompt} is substituted
+export AVFD_ANT_COMMAND="$(go env GOPATH)/bin/ant"   # or just `ant`, if it is on your PATH
+export AVFD_ANT_MODEL=claude-opus-5                  # model ids are configuration, not protocol
+export AVFD_ANT_MAX_TOKENS=8192
 ```
 
 ### Reasoning models (API)

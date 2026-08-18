@@ -16,7 +16,7 @@ DEFAULT_MODEL = "claude-opus-5"
 MAX_TOKENS = 8192
 
 
-def _text_from(response: dict) -> str:
+def text_from(response: dict) -> str:
     parts = [
         block.get("text", "")
         for block in response.get("content", [])
@@ -62,4 +62,4 @@ class ClaudeApiAgent(DeliberatingAgent):
             },
             {"x-api-key": key, "anthropic-version": API_VERSION},
         )
-        return extract_json(_text_from(response))
+        return extract_json(text_from(response))

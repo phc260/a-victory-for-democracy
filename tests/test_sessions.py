@@ -135,16 +135,39 @@ def test_an_unrecognized_command_named_ant_is_not_attached(no_credentials, insta
     assert "ant" not in {a.name for a in default_agents()}
 
 
-def test_the_ant_invocation_is_configuration_not_code(monkeypatch):
-    """A change in the CLI's surface should cost a line of configuration."""
+def test_the_ant_adapter_speaks_the_developer_platform_interface(monkeypatch):
+    """`ant` is an API client, not a `-p prompt` harness. The prompt goes as a message."""
     from avfd.agents.ant import AntCliAgent
 
-    monkeypatch.setenv("AVFD_ANT_ARGV", "chat --json {prompt}")
-    monkeypatch.setenv("AVFD_ANT_COMMAND", "anthropic")
+    monkeypatch.setenv("AVFD_ANT_COMMAND", "/home/someone/go/bin/ant")
+    monkeypatch.setenv("AVFD_ANT_MODEL", "claude-test-model")
 
     assert AntCliAgent().argv_for("who governs?") == [
-        "anthropic", "chat", "--json", "who governs?",
+        "/home/someone/go/bin/ant", "messages", "create",
+        "--model", "claude-test-model",
+        "--max-tokens", "8192",
+        "--message", '{"role": "user", "content": "who governs?"}',
     ]
+
+
+def test_an_api_error_from_ant_is_reported_as_what_the_provider_said():
+    """A billing refusal is a fact an operator can act on; a parse error is not."""
+    from avfd.agents.ant import reply_text
+    from avfd.agents.api_common import ApiError
+
+    envelope = (
+        '{"type": "error", "error": {"type": "invalid_request_error", '
+        '"message": "Your credit balance is too low to access the Anthropic API."}}'
+    )
+    with pytest.raises(ApiError, match="credit balance is too low"):
+        reply_text(envelope)
+
+
+def test_ant_reads_the_assistant_text_out_of_a_messages_envelope():
+    from avfd.agents.ant import reply_text
+
+    envelope = '{"content": [{"type": "text", "text": "{\\"recommendation\\": \\"Adopt X\\"}"}]}'
+    assert reply_text(envelope) == '{"recommendation": "Adopt X"}'
 
 
 def test_an_uninstalled_cli_is_absent_rather_than_misconfigured(no_credentials, installed):

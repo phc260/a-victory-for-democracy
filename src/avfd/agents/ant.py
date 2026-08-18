@@ -19,28 +19,48 @@ Anthropic client.
 """
 from __future__ import annotations
 
+import json
 import os
 from enum import StrEnum
 
-from avfd.agents.base import DELIBERATOR
 from avfd.agents import cli_common
+from avfd.agents.anthropic_api import text_from
+from avfd.agents.api_common import ApiError
+from avfd.agents.base import DELIBERATOR
 from avfd.agents.cli_common import extract_json, probe_command, run_command
 from avfd.agents.deliberating import DeliberatingAgent
 
-# The command is configuration: an operator running the CLI under another name, or
-# through a local shim, points AVFD at it without editing an adapter.
+# The command is configuration: an operator running the CLI under another name, at an
+# absolute path, or through a local shim, points AVFD at it without editing this file.
+# Worth setting explicitly — the CLI installs into the Go bin directory, which is on
+# an interactive shell's PATH and often not on a script's.
 DEFAULT_COMMAND = "ant"
 
-# How the prompt is handed over. A template rather than a literal so a change in the
-# CLI's surface is a line of configuration instead of a patch to this file:
-# AVFD_ANT_ARGV="-p {prompt}" is the default, and {prompt} is substituted verbatim.
-DEFAULT_ARGV = "-p {prompt}"
+# `ant` is a client for the Claude Developer Platform, so a prompt goes to it the way
+# a prompt goes to the API: one user message, a model, and a token ceiling. Model
+# identifiers are configuration, not protocol.
+DEFAULT_MODEL = "claude-opus-5"
+MAX_TOKENS = 8192
 
 # What the command says about itself. Apache Ant prints its own name and its project
 # URL; an Anthropic client names the vendor or the model family.
 APACHE_MARKERS = ("apache ant", "ant.apache.org", "buildfile")
 ANTHROPIC_MARKERS = ("anthropic", "claude")
 VERSION_FLAGS = ("--version", "--help")
+
+
+def reply_text(output: str) -> str:
+    """The assistant's text from one `messages create` reply.
+
+    The CLI is an API client, so what comes back is a Messages envelope rather than
+    bare text. An error envelope is turned into a legible failure instead of being
+    parsed as though it were an answer.
+    """
+    envelope = extract_json(output)
+    if envelope.get("type") == "error":
+        error = envelope.get("error", {})
+        raise ApiError(f"{error.get('type', 'error')}: {error.get('message', output[:200])}")
+    return text_from(envelope)
 
 
 class Identity(StrEnum):
@@ -83,9 +103,10 @@ class AntCliAgent(DeliberatingAgent):
     display_name = "Claude (ant CLI)"
     profile = DELIBERATOR
 
-    def __init__(self, command: str | None = None, argv: str | None = None):
+    def __init__(self, command: str | None = None, model: str | None = None):
         self.command = command or os.environ.get("AVFD_ANT_COMMAND") or DEFAULT_COMMAND
-        self.argv_template = argv or os.environ.get("AVFD_ANT_ARGV") or DEFAULT_ARGV
+        self.model = model or os.environ.get("AVFD_ANT_MODEL") or DEFAULT_MODEL
+        self.max_tokens = int(os.environ.get("AVFD_ANT_MAX_TOKENS") or MAX_TOKENS)
         self._identity: Identity | None = None
 
     @property
@@ -103,11 +124,24 @@ class AntCliAgent(DeliberatingAgent):
         return self.configured
 
     def argv_for(self, prompt: str) -> list[str]:
-        """The command line for one prompt, from the configured template."""
-        return [self.command] + [
-            part.replace("{prompt}", prompt) for part in self.argv_template.split()
+        """The command line for one prompt.
+
+        `--message` takes the API's own message object rather than a bare string, so
+        the prompt is passed as JSON and needs no shell-level quoting rules of its own.
+        """
+        return [
+            self.command, "messages", "create",
+            "--model", self.model,
+            "--max-tokens", str(self.max_tokens),
+            "--message", json.dumps({"role": "user", "content": prompt}),
         ]
 
     async def _ask(self, prompt: str) -> dict:
-        out, _ = await run_command(self.argv_for(prompt))
-        return extract_json(out)
+        try:
+            out, _ = await run_command(self.argv_for(prompt))
+        except RuntimeError as exc:
+            # The CLI prints the API's error object on stdout and exits non-zero. Say
+            # what the provider actually said — "credit balance is too low" is a fact
+            # an operator can act on, and a parse error is not.
+            raise ApiError(f"{self.command}: {exc}") from exc
+        return extract_json(reply_text(out))

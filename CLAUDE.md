@@ -128,6 +128,13 @@ dependency. Transport does not decide the chamber: `ant.py` drives a CLI and car
 `DELIBERATOR`, so it sits in the general chamber like any other member with no execution
 environment.
 
+`ant` is the Claude Developer Platform CLI — an API client, not a `-p prompt` harness:
+`ant messages create --model M --max-tokens N --message '{"role":"user","content":"…"}'`,
+returning a Messages envelope that `ant.reply_text` unwraps (and turns an error envelope
+into a legible `ApiError`). It **bills the API**, so a subscription does not pay for it. It
+also shares its executable name with Apache Ant, which is why attachment runs an identity
+probe rather than trusting `PATH`; never weaken that to a presence check.
+
 `configured` is what this machine can reach — a credential for an API adapter, the command
 on `PATH` for a `CommandBacked` one — and is distinct from `available()`. A provider that
 fails it is not attached at all, so it never reports as a missing member and never degrades

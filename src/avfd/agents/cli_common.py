@@ -59,7 +59,13 @@ async def run_command(argv: list[str], timeout: int = 600) -> tuple[str, str]:
         await proc.wait()
         raise RuntimeError(f"Command timed out: {argv[0]}")
     if proc.returncode != 0:
-        raise RuntimeError(f"{argv[0]} exited {proc.returncode}: {err.decode(errors='replace').strip()}")
+        # Both streams: a CLI that fronts an API commonly prints the transport failure
+        # on stderr and the provider's own account of it on stdout, and the second is
+        # the one an operator can act on.
+        stderr = err.decode(errors="replace").strip()
+        stdout = out.decode(errors="replace").strip()
+        detail = " | ".join(part for part in (stderr, stdout[:500]) if part)
+        raise RuntimeError(f"{argv[0]} exited {proc.returncode}: {detail}")
     return out.decode(errors="replace"), err.decode(errors="replace")
 
 
