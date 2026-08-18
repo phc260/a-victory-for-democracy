@@ -19,7 +19,7 @@ from avfd.models import (
     Position,
     TerminalStatus,
 )
-from fakes import FakeAgent, NonVotingFake, NoteFake, UnavailableFake
+from fakes import FakeAgent, NonDeliberatingFake, NoteFake, UnavailableFake
 
 
 def position(recommendation: str) -> Position:
@@ -105,17 +105,19 @@ async def test_minimum_quorum_remains_configurable(tmp_path):
 # --- attachment is not membership -------------------------------------------
 
 @pytest.mark.asyncio
-async def test_a_non_voting_agent_is_not_seated_or_counted(tmp_path):
-    agents = [FakeAgent("a", "X"), FakeAgent("b", "X"), NonVotingFake("adviser", "X")]
+async def test_an_agent_that_cannot_deliberate_is_not_seated_or_counted(tmp_path):
+    agents = [FakeAgent("a", "X"), FakeAgent("b", "X"), NonDeliberatingFake("adviser", "X")]
     committee = Committee(agents, min_quorum=2, root=tmp_path)
     roster = await committee.survey()
 
     assert "adviser" not in roster.voting_members
     assert "adviser" not in roster.participating_members
+    assert "adviser" in roster.attached_members, "attached, and visibly so"
+    assert "deliberation capability" in roster.excluded_members["adviser"]
 
     report = await committee.consider("problem", roster=roster)
     assert "adviser" not in report.participating_agents
-    assert agents[2].contexts == [], "a non-voting agent is never invited to deliberate"
+    assert agents[2].contexts == [], "an agent without the capability is never invited to deliberate"
 
 
 # --- the institutional context ----------------------------------------------

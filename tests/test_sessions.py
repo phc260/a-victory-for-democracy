@@ -8,12 +8,20 @@ import json
 
 import pytest
 
-from avfd.agents import ClaudeAgent, CodexAgent, GeminiAgent
+from avfd.agents import ClaudeCodeAgent, CodexAgent, GeminiApiAgent, GeminiCliAgent
 from avfd.agents.prompting import challenge_prompt, committee_context_block, proposal_prompt, revision_prompt
 from avfd.cli import default_agents
 from avfd.engine import Committee, QuorumError
 from avfd.gui import render_outcome_page, render_page
-from avfd.models import Claim, CommitteeContext, CommitteeRoster, Position, TerminalStatus
+from avfd.models import (
+    Capability,
+    Chamber,
+    Claim,
+    CommitteeContext,
+    CommitteeRoster,
+    Position,
+    TerminalStatus,
+)
 from avfd.voting import status_for, tally_votes
 from fakes import FakeAgent, UnavailableFake
 
@@ -30,14 +38,40 @@ def committee(agents, tmp_path, **kw):
     return Committee(agents, min_quorum=2, root=tmp_path, **kw)
 
 
-# --- 1. the seated Committee -------------------------------------------------
+# --- 1. the attached Committee -----------------------------------------------
 
-def test_the_seated_committee_is_claude_and_codex():
-    """Two members while there is no Gemini subscription."""
+CREDENTIALS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY")
+
+
+@pytest.fixture
+def no_credentials(monkeypatch):
+    for key in CREDENTIALS:
+        monkeypatch.delenv(key, raising=False)
+
+
+def test_with_no_credentials_only_the_coding_agents_are_attached(no_credentials):
+    """An unconfigured provider is not a missing member — it is simply not attached."""
     agents = default_agents()
     assert [a.name for a in agents] == ["claude", "codex"]
     assert [a.label for a in agents] == ["Claude Code", "Codex"]
-    assert all(a.role.value == "Voting Committee Member" for a in agents)
+    assert all(a.chamber is Chamber.ENGINEERING for a in agents)
+
+
+def test_a_credential_attaches_a_general_purpose_deliberator(monkeypatch, no_credentials):
+    """Seating a reasoning model is setting a key, not editing the protocol."""
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    attached = {a.name: a for a in default_agents()}
+
+    assert "gpt" in attached
+    assert attached["gpt"].chamber is Chamber.GENERAL
+    assert not attached["gpt"].profile.has_execution_environment, "no repository, no shell"
+
+
+def test_the_coding_agents_carry_an_execution_environment():
+    for agent in (ClaudeCodeAgent(), CodexAgent(), GeminiCliAgent()):
+        assert agent.profile.has_execution_environment
+        assert agent.can(Capability.TEST_EXECUTION) and agent.can(Capability.BENCHMARKING)
+        assert agent.can(Capability.DELIBERATE), "a coding agent still deliberates"
 
 
 def test_a_two_member_session_is_full_not_degraded():
@@ -54,17 +88,23 @@ def test_a_two_member_session_is_full_not_degraded():
     assert "FULL" in render_page("/?t=x", "", roster)
 
 
-def test_gemini_is_ready_to_seat_without_further_change():
-    """Seating Gemini later is adding it to default_agents(), nothing more."""
-    gemini = GeminiAgent()
-    assert gemini.name == "gemini" and gemini.label == "Gemini"
-    assert gemini.role.value == "Voting Committee Member"
-    assert gemini not in default_agents()
+def test_the_gemini_cli_is_ready_to_attach_without_further_change():
+    """Attaching the Gemini CLI later is adding it to default_agents(), nothing more."""
+    gemini = GeminiCliAgent()
+    assert gemini.name == "gemini-cli" and gemini.label == "Gemini CLI"
+    assert gemini.chamber is Chamber.ENGINEERING
+    assert gemini.name not in {a.name for a in default_agents()}
+
+
+def test_the_gemini_cli_and_the_gemini_api_sit_in_different_chambers():
+    """Same provider, different standing: the harness is what makes the difference."""
+    assert GeminiCliAgent().chamber is Chamber.ENGINEERING
+    assert GeminiApiAgent().chamber is Chamber.GENERAL
 
 
 def test_the_gemini_adapter_uses_a_documented_non_interactive_form():
     import inspect
-    source = inspect.getsource(GeminiAgent._ask)
+    source = inspect.getsource(GeminiCliAgent._ask)
     assert '"gemini", "-p"' in source.replace("'", '"'), "non-interactive prompt form"
 
 

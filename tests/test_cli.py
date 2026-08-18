@@ -88,6 +88,48 @@ def test_a_lost_quorum_is_refused_before_composing(tmp_path, monkeypatch):
     assert not (tmp_path / ".avfd").exists()
 
 
+def test_terminal_output_does_not_swallow_bracketed_text():
+    """Rich reads a lowercase bracketed word as a style tag and eats it.
+
+    Everything printed here is written by an agent, so anything unescaped is a hole
+    in the record: the evidence kind vanished this way once already.
+    """
+    from io import StringIO
+
+    from rich.console import Console
+
+    from avfd.cli import print_outcome
+    from avfd.models import (
+        Evidence,
+        EvidenceKind,
+        EvidenceStance,
+        FinalReport,
+        TerminalStatus,
+    )
+
+    report = FinalReport(
+        case_id="C1",
+        problem="p",
+        status=TerminalStatus.UNANIMOUS_RECOMMENDATION,
+        rounds=1,
+        participating_agents=["a"],
+        recommendations={"a": "Adopt the [dim]bracketed[/dim] option"},
+        rationale="r",
+        evidence=[Evidence(
+            id="E1", agent="a", round=1, kind=EvidenceKind.TEST_RESULT,
+            stance=EvidenceStance.SUPPORTS, finding="the suite passes",
+        )],
+    )
+
+    buffer = StringIO()
+    print_outcome(Console(file=buffer, width=200, no_color=True), report)
+    output = buffer.getvalue()
+
+    assert "test-result" in output, "the evidence kind must survive rendering"
+    assert "supports" in output
+    assert "[dim]bracketed[/dim]" in output, "an agent's own words are not markup"
+
+
 def test_receipt_is_printed_before_deliberation(tmp_path, fake_committee):
     result = runner.invoke(cli.app, ["consider", "a tangled problem", "--root", str(tmp_path)])
     assert "17 chars" in result.output and "a tangled problem" in result.output

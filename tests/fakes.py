@@ -1,9 +1,13 @@
-from avfd.agents.base import Agent
+from avfd.agents.base import CODING_AGENT, DELIBERATOR, Agent
 from avfd.models import (
+    AgentProfile,
     Assessment,
-    Challenge,
+    Capability,
     Claim,
-    CommitteeRole,
+    DisputedQuestion,
+    Evidence,
+    EvidenceKind,
+    EvidenceStance,
     NoteDraft,
     NoteReview,
     Position,
@@ -13,6 +17,10 @@ from avfd.models import (
 
 
 class FakeAgent(Agent):
+    """A member that reasons and nothing else — the general chamber by default."""
+
+    profile = DELIBERATOR
+
     def __init__(self, name: str, recommendation: str, status: TerminalStatus = TerminalStatus.UNANIMOUS_RECOMMENDATION, ready: bool = True):
         self._name = name
         self.recommendation = recommendation
@@ -45,9 +53,60 @@ class UnavailableFake(FakeAgent):
     async def available(self): return False
 
 
-class NonVotingFake(FakeAgent):
-    """Attached to AVFD, but not entitled to a vote."""
-    role = CommitteeRole.NON_VOTING_REVIEWER
+class NonDeliberatingFake(FakeAgent):
+    """Attached to AVFD, but holds no deliberation capability."""
+    profile = AgentProfile(capabilities=[Capability.NOTE_DRAFTING])
+
+
+class CodingFake(FakeAgent):
+    """A member with an execution environment, and the evidence that comes with it."""
+
+    profile = CODING_AGENT
+
+    def __init__(self, name, recommendation="X", *, evidence=None, answers="", **kw):
+        super().__init__(name, recommendation, **kw)
+        self.evidence = list(evidence or [])
+        self.answers = answers  # disputed question id this member's artifacts address
+        self.investigations = []
+
+    async def investigate(self, context, problem, positions):
+        self.investigations.append(context)
+        # Fasten to the first claim of the first position, so attachment is exercised.
+        first = next(
+            (p.claims[0].id for p in positions.values() if p.claims and p.claims[0].id), ""
+        )
+        return [
+            Evidence(
+                kind=EvidenceKind.TEST_RESULT,
+                finding=finding,
+                stance=EvidenceStance.SUPPORTS,
+                bears_on=[first] if first else [],
+                answers=self.answers,
+                command="pytest -q",
+            )
+            for finding in self.evidence
+        ]
+
+
+class FramingFake(FakeAgent):
+    """A member that names disputed questions when asked what is really at issue."""
+
+    def __init__(self, name, recommendation="X", *, questions=(), resolves=(), **kw):
+        super().__init__(name, recommendation, **kw)
+        self.questions = list(questions)
+        self.resolves = list(resolves)
+        self.framings = []
+
+    async def frame(self, context, problem, positions):
+        self.framings.append(context)
+        return [
+            DisputedQuestion(question=q, proposed_tests=["run the suite"])
+            for q in self.questions
+        ]
+
+    async def assess(self, context, problem, revisions):
+        assessment = await super().assess(context, problem, revisions)
+        return assessment.model_copy(update={"resolved_questions": list(self.resolves)})
 
 
 class NoteFake(FakeAgent):

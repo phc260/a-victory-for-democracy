@@ -118,6 +118,8 @@ def roster_for(report: FinalReport) -> CommitteeRoster:
         participating_members=list(report.participating_agents),
         unavailable_members=[],
         minimum_quorum=len(report.participating_agents),
+        question_type=report.question_type,
+        attached_members=list(report.participating_agents),
     )
 
 
@@ -144,8 +146,17 @@ async def ratify_implementation_note(
     roster = roster_for(report)
 
     def context(agent, role: CommitteeRole) -> CommitteeContext:
+        # The evidence and the docket travel with the note, so a member ratifying it
+        # is looking at the same record it deliberated over — including the questions
+        # the Committee never settled, which belong in the note's own unresolved list.
         return CommitteeContext(
-            case_id=report.case_id, identity=agent.name, role=role, roster=roster
+            case_id=report.case_id,
+            identity=agent.name,
+            role=role,
+            roster=roster,
+            profile=agent.profile,
+            evidence=list(report.evidence),
+            disputed_questions=list(report.disputed_questions),
         )
 
     drafter = members[0]
@@ -164,6 +175,7 @@ async def ratify_implementation_note(
             participating_agents=list(report.participating_agents),
             avfd_version=__version__,
             generated_at=utc_now_iso(),
+            question_type=report.question_type,
         ),
     )
 
@@ -208,6 +220,7 @@ def render_markdown(record: ImplementationNoteRecord) -> str:
         f"**Drafted by:** {p.drafted_by}  \n"
         f"**Reviewed by:** {', '.join(p.participating_agents)}  \n"
         f"**Source status:** {p.source_status}  \n"
+        f"**Question type:** {p.question_type}  \n"
         f"**Generated:** {p.generated_at} (AVFD v{p.avfd_version})\n",
         f"## Objective\n\n{note.objective}\n",
         f"## Agreed recommendation\n\n{p.shared_recommendation}\n",

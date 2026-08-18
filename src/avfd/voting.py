@@ -2,10 +2,75 @@
 
 Kept apart from the engine so the arithmetic of majority and dissent can be read,
 and tested, without running a deliberation.
+
+Two properties are structural rather than configurable:
+
+- **One member, one vote.** A member that can run the test suite does not thereby
+  out-vote one that cannot. Its execution environment decides which questions it may
+  sit on, never how much its vote weighs.
+- **Dissent survives.** A group that does not carry the room under the decision rule
+  in force is recorded holding its own view, not folded into a tidier majority.
+
+The threshold itself *is* configurable: `StrictMajority` is the default, but the
+protocol takes any `DecisionRule`, so nothing here assumes simple majority voting.
 """
 from __future__ import annotations
 
+import math
+from abc import ABC, abstractmethod
+
 from avfd.models import TerminalStatus, VoteTally
+
+
+class DecisionRule(ABC):
+    """When a group of members is large enough to carry the Committee."""
+
+    @property
+    @abstractmethod
+    def name(self) -> str: ...
+
+    @abstractmethod
+    def carried(self, largest: int, total: int) -> bool:
+        """Does a group of `largest` members carry a Committee of `total`?"""
+
+
+class StrictMajority(DecisionRule):
+    """More than half. An even split carries nothing."""
+
+    name = "strict majority"
+
+    def carried(self, largest: int, total: int) -> bool:
+        return largest * 2 > total
+
+
+class Supermajority(DecisionRule):
+    """A stated fraction of the seated members, rounded up."""
+
+    def __init__(self, fraction: float = 2 / 3):
+        if not 0.5 < fraction <= 1.0:
+            raise ValueError("a supermajority must exceed one half and cannot exceed unanimity")
+        self.fraction = fraction
+
+    @property
+    def name(self) -> str:
+        return f"supermajority ({self.fraction:.2f})"
+
+    def carried(self, largest: int, total: int) -> bool:
+        # The epsilon keeps an exact fraction (2/3 of 3) from being pushed up a seat
+        # by binary floating point.
+        return total > 0 and largest >= math.ceil(total * self.fraction - 1e-9)
+
+
+class Unanimity(DecisionRule):
+    """Every participating member, or nothing."""
+
+    name = "unanimity"
+
+    def carried(self, largest: int, total: int) -> bool:
+        return total > 0 and largest == total
+
+
+DEFAULT_RULE = StrictMajority()
 
 
 def normalize_recommendation(text: str) -> str:
@@ -13,32 +78,32 @@ def normalize_recommendation(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
-def tally_votes(recommendations: dict[str, str]) -> VoteTally:
+def tally_votes(recommendations: dict[str, str], *, rule: DecisionRule | None = None) -> VoteTally:
     """Group members by what they actually recommended.
 
-    A clean majority is a group holding strictly more than half the votes. Anything
-    less — an even split, or three members holding three views — is not a majority,
-    and is not reported as one.
+    Each member contributes exactly one vote; the mapping is keyed by member, so a
+    member cannot appear twice however many artifacts it brought.
     """
+    rule = rule or DEFAULT_RULE
     groups: dict[str, list[str]] = {}
     for member, recommendation in recommendations.items():
         groups.setdefault(normalize_recommendation(recommendation), []).append(member)
 
     if not groups:
-        return VoteTally()
+        return VoteTally(decision_rule=rule.name)
 
     total = len(recommendations)
     largest = max(groups.values(), key=len)
     unanimous = len(largest) == total
-    clean_majority = len(largest) * 2 > total
 
-    if not clean_majority:
+    if not rule.carried(len(largest), total):
         # No group carries the room: every member is recorded as holding their own view.
         return VoteTally(
             majority_members=[],
             dissenting_members=sorted(recommendations),
             majority_recommendation=None,
             dissenting_recommendations={m: recommendations[m] for m in sorted(recommendations)},
+            decision_rule=rule.name,
         )
 
     dissenters = sorted(m for m in recommendations if m not in largest)
@@ -48,6 +113,7 @@ def tally_votes(recommendations: dict[str, str]) -> VoteTally:
         majority_recommendation=recommendations[largest[0]],
         dissenting_recommendations={m: recommendations[m] for m in dissenters},
         unanimous=unanimous,
+        decision_rule=rule.name,
     )
 
 

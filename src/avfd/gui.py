@@ -177,7 +177,7 @@ PAGE = """<!doctype html>
 
 
 def render_roster(roster) -> str:
-    """Show who will actually vote on this case before a word is written."""
+    """Show who will actually vote on this case, and why, before a word is written."""
     if roster is None:
         return ""
     items = []
@@ -185,19 +185,37 @@ def render_roster(roster) -> str:
         participating = name in roster.participating_members
         css = "in" if participating else "out"
         status = "Participating" if participating else "Unavailable"
+        chamber = roster.member_chambers.get(name)
+        where = f" &middot; {html.escape(str(chamber))}" if chamber else ""
         items.append(
             f'<li class="{css}"><span class="dot"></span>'
-            f"<strong>{html.escape(roster.label(name))}</strong> <span>{status}</span></li>"
+            f"<strong>{html.escape(roster.label(name))}</strong> <span>{status}{where}</span></li>"
+        )
+    # Attached members the question type does not enfranchise. Shown, with the reason:
+    # a member that is not voting on this case should be visibly absent, not missing.
+    for name, reason in roster.excluded_members.items():
+        items.append(
+            f'<li class="out"><span class="dot"></span>'
+            f"<strong>{html.escape(roster.label(name))}</strong> "
+            f"<span>Not seated &mdash; {html.escape(reason)}</span></li>"
         )
     if not roster.has_quorum:
         badge = '<span class="badge lost">QUORUM LOST</span>'
+    elif roster.franchise_fallback:
+        badge = '<span class="badge degraded">FALLBACK</span>'
     elif roster.degraded:
         badge = '<span class="badge degraded">DEGRADED</span>'
     else:
         badge = '<span class="badge full">FULL</span>'
+    note = (
+        f'<p class="quorum">{html.escape(roster.franchise_note)}</p>'
+        if roster.franchise_note else ""
+    )
     return (
         f'<div class="roster"><h2>Committee in session {badge}</h2>'
+        f'<p class="quorum">Question type: {html.escape(str(roster.question_type))}</p>'
         f'<ul>{"".join(items)}</ul>'
+        f"{note}"
         f'<p class="quorum">Attendance: {roster.attendance}</p></div>'
     )
 
@@ -223,10 +241,13 @@ OUTCOME_PAGE = """<!doctype html>
 <body>
 <main>
   <h1>{status_label}</h1>
-  <p class="sub">Case {case_id} &middot; {rounds} round(s)</p>
+  <p class="sub">Case {case_id} &middot; {rounds} round(s) &middot; {question_type}</p>
   {roster}
   {alignment}
   {body}
+  {disputes}
+  {changes}
+  {evidence}
   <p class="sub" style="margin-top:1.5rem">The Committee advises. The Prime Minister decides.</p>
 </main>
 </body>
@@ -241,6 +262,112 @@ def _outcome_css() -> str:
 
 def _block(title: str, body: str) -> str:
     return f'<div class="roster"><h2>{title}</h2>{body}</div>'
+
+
+def render_disputes(report) -> str:
+    """The questions underneath the question, and what became of each.
+
+    Given its own section on the page: what a deliberation failed to settle is as
+    much of a finding as what it settled, and is easier to act on when it is named.
+    """
+    questions = getattr(report, "disputed_questions", None)
+    if not questions:
+        return ""
+    roster = report.committee
+    label = roster.label if roster else (lambda n: n)
+    rows = []
+    for question in questions:
+        settled = str(question.status) == "resolved"
+        mark = "✓" if settled else "○"
+        css = "in" if settled else "out"
+        raised = ", ".join(html.escape(label(m)) for m in question.raised_by)
+        tests = (
+            "<br><em>" + html.escape("; ".join(question.proposed_tests)) + "</em>"
+            if question.proposed_tests else ""
+        )
+        rows.append(
+            f'<li class="{css}"><span>{mark}</span><span>'
+            f"<strong>[{html.escape(question.id)}]</strong> {html.escape(question.question)}<br>"
+            f"<span class='muted'>{html.escape(str(question.status))}"
+            f"{' &middot; raised by ' + raised if raised else ''}</span>{tests}"
+            f"</span></li>"
+        )
+    unresolved = len(report.unresolved_questions)
+    note = (
+        f"<p class='sub'>{unresolved} of {len(questions)} disputed questions were not "
+        f"settled by this deliberation.</p>"
+        if unresolved else ""
+    )
+    return f"<h2>Disputed questions</h2><ul class='docket'>{''.join(rows)}</ul>{note}"
+
+
+def render_changes(report) -> str:
+    """Who moved, and why. A change of mind under evidence is a result, not a wobble."""
+    changed = getattr(report, "minds_changed", None)
+    if not changed:
+        return ""
+    roster = report.committee
+    label = roster.label if roster else (lambda n: n)
+    rows = []
+    for change in changed:
+        reason = f"<br>{html.escape(change.reason)}" if change.reason else ""
+        prompted = (
+            "<br><span class='muted'>prompted by "
+            + html.escape(", ".join(change.prompted_by)) + "</span>"
+            if change.prompted_by else ""
+        )
+        rows.append(
+            f"<li><strong>{html.escape(label(change.agent))}</strong> "
+            f"&middot; round {change.round}<br>"
+            f"{html.escape(change.previous_recommendation)} &rarr; "
+            f"{html.escape(change.revised_recommendation)}<br>"
+            f"<span class='muted'>confidence {change.confidence_before} &rarr; "
+            f"{change.confidence_after} ({html.escape(str(change.shift))})</span>"
+            f"{reason}{prompted}</li>"
+        )
+    return f"<h2>Positions changed</h2><ul>{''.join(rows)}</ul>"
+
+
+def render_evidence(report) -> str:
+    """The artifacts the Committee was shown, attributed and reproducible.
+
+    Kept on the outcome page rather than buried in the case directory: a conclusion
+    that rests on a benchmark should be readable next to the benchmark.
+    """
+    evidence = getattr(report, "evidence", None)
+    if not evidence:
+        return ""
+    roster = report.committee
+    label = roster.label if roster else (lambda n: n)
+    rows = []
+    for item in evidence:
+        command = (
+            f'<br><code>$ {html.escape(item.command)}</code>' if item.command else ""
+        )
+        result = f"<br>{html.escape(item.result)}" if item.result else ""
+        # What it is fastened to: the claims it tests and the question it answers.
+        attached = " &middot; ".join(filter(None, [
+            "bears on " + html.escape(", ".join(item.bears_on)) if item.bears_on else "",
+            "answers " + html.escape(item.answers) if item.answers else "",
+        ]))
+        rows.append(
+            f"<li><strong>{html.escape(item.id)}</strong> "
+            f"&middot; {html.escape(label(item.agent))} "
+            f"&middot; {html.escape(str(item.kind))} "
+            f"&middot; {html.escape(str(item.stance))} "
+            f"&middot; round {item.round}<br>"
+            f"{html.escape(item.finding)}{command}{result}"
+            + (f"<br><span class='muted'>{attached}</span>" if attached else "")
+            + "</li>"
+        )
+    summary = getattr(report, "evidence_summary", None)
+    counted = (
+        f"<p class='sub'>{summary.total} artifact(s): {summary.supporting} supporting, "
+        f"{summary.undercutting} undercutting, {summary.inconclusive} inconclusive; "
+        f"{summary.reproducible} with a command you can re-run.</p>"
+        if summary and summary.total else ""
+    )
+    return f"<h2>Evidence on the record</h2><ul>{''.join(rows)}</ul>{counted}"
 
 
 def render_outcome_page(report) -> str:
@@ -281,14 +408,23 @@ def render_outcome_page(report) -> str:
 
     return OUTCOME_PAGE.format(
         css=_outcome_css() + "\n  h2 { font-size: 1rem; margin: 1.4rem 0 .4rem; }\n"
-            "  main { max-width: 820px; margin: 2rem auto; }\n  ul { padding-left: 1.2rem; }",
+            "  main { max-width: 820px; margin: 2rem auto; }\n  ul { padding-left: 1.2rem; }\n"
+            "  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .88em; }\n"
+            "  li { margin: .5rem 0; }\n  .muted { color: var(--muted); font-size: .9em; }\n"
+            "  ul.docket { list-style: none; padding-left: 0; }\n"
+            "  ul.docket li { display: flex; gap: .6rem; align-items: baseline; }\n"
+            "  ul.docket .out > span:first-child { color: var(--muted); }",
         status=html.escape(str(report.status)),
         status_label=html.escape(str(report.status).replace("_", " ").title()),
         case_id=html.escape(report.case_id),
         rounds=report.rounds,
+        question_type=html.escape(str(report.question_type)),
         roster=render_roster(roster),
         alignment=alignment,
         body="".join(parts),
+        disputes=render_disputes(report),
+        changes=render_changes(report),
+        evidence=render_evidence(report),
     )
 
 
