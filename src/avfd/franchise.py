@@ -12,12 +12,23 @@ The rule in one line:
 Membership is therefore a function of the *question*, not a standing classification
 of the agent. The same coding agent is excluded from a policy question and seated on
 a bug reproduction, and in neither case does it out-vote anyone.
+
+Selection runs in two stages, and this module performs them in this order:
+
+    question → capability matching → eligible candidates
+             → appointment policy → the actual Committee
+
+Capability decides fitness; `appointment.CommitteePolicy` decides entitlement. An
+agent barred by policy is never seated — not to reach a preferred committee size,
+not to fill a chamber, not as a fallback. It is offered to the Committee as a
+witness instead, which carries no vote.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Mapping
 
+from avfd.appointment import NO_POLICY, CommitteePolicy
 from avfd.models import AgentProfile, Chamber, QuestionType
 
 # Reasons, written once so the terminal, the case record, and the prompt handed to
@@ -69,6 +80,10 @@ class Selection:
     excluded: dict[str, str] = field(default_factory=dict)
     note: str = ""
     fallback: bool = False
+    # Agents that hold no seat but could give evidence, in configuration order.
+    witnesses: list[str] = field(default_factory=list)
+    # Seated against standing policy, by the Prime Minister's explicit appointment.
+    appointed: list[str] = field(default_factory=list)
 
     def chamber_members(self, chamber: Chamber) -> list[str]:
         return [m for m in self.seated if self.chambers.get(m) is chamber]
@@ -93,6 +108,7 @@ def select(
     *,
     available: set[str] | None = None,
     quorum: int = 1,
+    policy: CommitteePolicy | None = None,
 ) -> Selection:
     """Choose the committee for one question.
 
@@ -100,7 +116,47 @@ def select(
     committee can be formed at all. Enfranchisement itself does not depend on
     availability: a member entitled to sit but absent is recorded as unavailable,
     not as excluded.
+
+    `policy` is applied first and is not negotiable by anything below it. An agent it
+    bars is not a candidate for any chamber, including a fallback one — the whole
+    point of the policy would be lost if a shortfall could overturn it.
     """
+    policy = policy or NO_POLICY
+    barred = {name: policy.bar(name) for name in profiles if not policy.may_sit(name)}
+    candidates = {name: p for name, p in profiles.items() if name not in barred}
+
+    selection = _by_capability(candidates, question_type, available=available, quorum=quorum)
+    # Anyone holding an execution environment and no seat may still be asked what is
+    # actually true — barred by policy, or simply not enfranchised by this question.
+    #
+    # Except on a question of judgement, which is not settled by running anything.
+    # Summoning a harness there would smuggle back in exactly the influence the
+    # franchise rule keeps out, one step removed and without a vote attached.
+    witnesses = [
+        name for name, profile in profiles.items()
+        if profile.has_execution_environment
+        and name not in selection.seated
+        and question_type is not QuestionType.GENERAL_DELIBERATION
+    ]
+    return replace(
+        selection,
+        excluded={**barred, **selection.excluded},
+        # A chamber is a fact about capability, so a barred agent still has one. It
+        # is reported in the chamber it would sit in, not as an agent of no kind.
+        chambers={**{n: p.chamber for n, p in profiles.items()}, **selection.chambers},
+        witnesses=witnesses,
+        appointed=[n for n in selection.seated if policy.appointed(n)],
+    )
+
+
+def _by_capability(
+    profiles: Mapping[str, AgentProfile],
+    question_type: QuestionType,
+    *,
+    available: set[str] | None = None,
+    quorum: int = 1,
+) -> Selection:
+    """Stage one: who is fit to answer this kind of question."""
     general, engineering, excluded = _split(profiles)
     chambers = {
         **{n: Chamber.GENERAL for n in general},

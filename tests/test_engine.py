@@ -25,6 +25,11 @@ async def test_hard_limit_refers_to_prime_minister(tmp_path):
 
 @pytest.mark.asyncio
 async def test_quorum(tmp_path):
-    c = Committee([FakeAgent("a", "X"), UnavailableFake("b", "Y")], root=tmp_path)
+    """A Committee below the quorum asked for does not sit.
+
+    Stated explicitly: the default is one, so this two-member Committee losing a
+    member is a room of one rather than a lost quorum until someone insists on two.
+    """
+    c = Committee([FakeAgent("a", "X"), UnavailableFake("b", "Y")], min_quorum=2, root=tmp_path)
     with pytest.raises(QuorumError):
         await c.consider("problem")

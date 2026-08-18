@@ -191,13 +191,15 @@ def render_roster(roster) -> str:
             f'<li class="{css}"><span class="dot"></span>'
             f"<strong>{html.escape(roster.label(name))}</strong> <span>{status}{where}</span></li>"
         )
-    # Attached members the question type does not enfranchise. Shown, with the reason:
-    # a member that is not voting on this case should be visibly absent, not missing.
+    # Attached members the question type or the appointment policy does not seat.
+    # Shown, with the reason: a member that is not voting on this case should be
+    # visibly absent, not missing — and a witness should be visibly present.
     for name, reason in roster.excluded_members.items():
+        standing = "Witness (non-voting)" if name in roster.witnesses else "Not seated"
         items.append(
             f'<li class="out"><span class="dot"></span>'
             f"<strong>{html.escape(roster.label(name))}</strong> "
-            f"<span>Not seated &mdash; {html.escape(reason)}</span></li>"
+            f"<span>{standing} &mdash; {html.escape(reason)}</span></li>"
         )
     if not roster.has_quorum:
         badge = '<span class="badge lost">QUORUM LOST</span>'
@@ -205,12 +207,26 @@ def render_roster(roster) -> str:
         badge = '<span class="badge degraded">FALLBACK</span>'
     elif roster.degraded:
         badge = '<span class="badge degraded">DEGRADED</span>'
+    elif roster.sole_member:
+        # Not "FULL": a room of one is at full strength and still not a Committee.
+        badge = '<span class="badge degraded">SOLE MEMBER</span>'
     else:
         badge = '<span class="badge full">FULL</span>'
     note = (
         f'<p class="quorum">{html.escape(roster.franchise_note)}</p>'
         if roster.franchise_note else ""
     )
+    if roster.witnesses:
+        note += (
+            '<p class="quorum">Witnesses the Committee may summon: '
+            f'{html.escape(", ".join(roster.labels(roster.witnesses)))} '
+            "&mdash; evidence only, no vote.</p>"
+        )
+    if roster.appointed_members:
+        note += (
+            '<p class="quorum">Appointed by the Prime Minister against standing policy: '
+            f'{html.escape(", ".join(roster.labels(roster.appointed_members)))}</p>'
+        )
     return (
         f'<div class="roster"><h2>Committee in session {badge}</h2>'
         f'<p class="quorum">Question type: {html.escape(str(roster.question_type))}</p>'

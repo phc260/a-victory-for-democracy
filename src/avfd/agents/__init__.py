@@ -1,5 +1,6 @@
 from .base import CODING_AGENT, DELIBERATOR, Agent
 from .anthropic_api import ClaudeApiAgent
+from .ant import AntCliAgent
 from .claude import ClaudeCodeAgent
 from .codex import CodexAgent
 from .deliberating import DeliberatingAgent
@@ -13,6 +14,7 @@ __all__ = [
     "DELIBERATOR",
     "CODING_AGENT",
     # General-purpose deliberators: no repository, no shell.
+    "AntCliAgent",
     "OpenAIAgent",
     "ClaudeApiAgent",
     "GeminiApiAgent",

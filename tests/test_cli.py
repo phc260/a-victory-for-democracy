@@ -15,11 +15,23 @@ def fake_committee(monkeypatch):
     monkeypatch.setattr(cli, "default_agents", lambda: [NoteFake("a"), NoteFake("b")])
 
 
-def saved_problem(tmp_path):
-    """The problem exactly as the engine recorded it."""
+def case_dir(tmp_path):
     cases = list((tmp_path / ".avfd" / "cases").iterdir())
     assert len(cases) == 1, cases
-    return json.loads((cases[0] / "case.json").read_text())["problem"]
+    return cases[0]
+
+
+def saved_case(tmp_path):
+    return (case_dir(tmp_path) / "case.json").read_text()
+
+
+def saved_report(tmp_path):
+    return (case_dir(tmp_path) / "report.json").read_text()
+
+
+def saved_problem(tmp_path):
+    """The problem exactly as the engine recorded it."""
+    return json.loads(saved_case(tmp_path))["problem"]
 
 
 def test_argument_reaches_the_engine(tmp_path, fake_committee):
@@ -81,7 +93,7 @@ def test_a_lost_quorum_is_refused_before_composing(tmp_path, monkeypatch):
 
     monkeypatch.setattr("avfd.gui.compose_problem", refuse_to_compose)
 
-    result = runner.invoke(cli.app, ["consider", "--gui", "--root", str(tmp_path)])
+    result = runner.invoke(cli.app, ["consider", "--gui", "--quorum", "2", "--root", str(tmp_path)])
     assert result.exit_code == 2
     assert "quorum not met" in result.output.lower()
     assert "Unavailable" in result.output
@@ -133,3 +145,127 @@ def test_terminal_output_does_not_swallow_bracketed_text():
 def test_receipt_is_printed_before_deliberation(tmp_path, fake_committee):
     result = runner.invoke(cli.app, ["consider", "a tangled problem", "--root", str(tmp_path)])
     assert "17 chars" in result.output and "a tangled problem" in result.output
+
+
+# --- what this deployment insists on -----------------------------------------
+
+def test_an_absent_provider_nobody_required_does_not_stop_a_case(tmp_path, monkeypatch):
+    """AVFD sits with whoever is there. Absence is a missing capability, not a fault."""
+    monkeypatch.delenv(cli.REQUIRED_MEMBERS_ENV, raising=False)
+    monkeypatch.setattr(cli, "default_agents", lambda: [NoteFake("a")])
+
+    result = runner.invoke(cli.app, ["consider", "a problem", "--root", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert "SOLE MEMBER" in result.output, "a room of one says so"
+
+
+def test_a_required_member_that_is_not_there_stops_the_case(tmp_path, monkeypatch):
+    """The one exception: a member the operator named must actually turn up."""
+    monkeypatch.setenv(cli.REQUIRED_MEMBERS_ENV, "b, c")
+    monkeypatch.setattr(cli, "default_agents", lambda: [NoteFake("a"), NoteFake("b")])
+
+    result = runner.invoke(cli.app, ["consider", "a problem", "--root", str(tmp_path)])
+
+    assert result.exit_code == 2
+    assert "Required member(s) not participating: c" in result.output
+    assert not (tmp_path / ".avfd").exists(), "nothing is recorded for a case that never sat"
+
+
+def test_a_provisional_committee_does_not_fail_a_member_it_never_seated(tmp_path, monkeypatch):
+    """Under `auto` the room is not known until the problem is read.
+
+    A required member the *final* question does not enfranchise has not failed to turn
+    up, and must not stop a case it was never entitled to sit on.
+    """
+    from fakes import CodingFake
+
+    monkeypatch.setenv(cli.REQUIRED_MEMBERS_ENV, "coder")
+    monkeypatch.setattr(cli, "default_agents", lambda: [NoteFake("a"), CodingFake("coder")])
+
+    result = runner.invoke(cli.app, [
+        "consider", "Does the failing test reproduce on main, and which patch fixes it?",
+        "--root", str(tmp_path),
+    ])
+
+    assert result.exit_code == 0, result.output
+    assert "ENGINEERING" in result.output, "the engineering room seats the required member"
+
+
+# --- the deployment's standing appointment policy -----------------------------
+
+ENGINEERING_PROBLEM = "Does the failing test reproduce on main, and which patch fixes it?"
+
+
+def coding_bench():
+    """The engineering-capable agents this deployment actually attaches."""
+    from fakes import CodingFake
+    return [
+        CodingFake("codex", "Take patch A"),
+        CodingFake("claude", "Take patch A", evidence=["patch A fixes it; patch B does not"]),
+    ]
+
+
+def test_the_implementation_agent_is_a_witness_not_a_member(tmp_path, monkeypatch):
+    """Capability determines who may serve. Policy determines who does serve."""
+    monkeypatch.setattr(cli, "default_agents", coding_bench)
+
+    result = runner.invoke(cli.app, ["consider", ENGINEERING_PROBLEM, "--root", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+
+    case = json.loads(saved_case(tmp_path))
+    assert case["agents"] == ["codex"], "the seat"
+    assert case["witnesses"] == ["claude"], "the witness box"
+    assert "Witness" in result.output
+    assert case["committee"]["executors"] == ["claude"]
+
+
+def test_the_witness_evidence_reaches_the_record_without_a_vote(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "default_agents", coding_bench)
+
+    result = runner.invoke(cli.app, ["consider", ENGINEERING_PROBLEM, "--root", str(tmp_path)])
+    report = json.loads(saved_report(tmp_path))
+
+    assert [e["agent"] for e in report["evidence"]] == ["claude"]
+    assert "patch A fixes it" in result.output
+    assert list(report["recommendations"]) == ["codex"], "evidence is not a vote"
+
+
+def test_the_prime_minister_may_appoint_the_implementation_agent(tmp_path, monkeypatch):
+    """A default policy, not an intrinsic limitation."""
+    monkeypatch.setattr(cli, "default_agents", coding_bench)
+
+    result = runner.invoke(cli.app, [
+        "consider", ENGINEERING_PROBLEM, "--allow-member", "claude", "--root", str(tmp_path),
+    ])
+    assert result.exit_code == 0, result.output
+
+    case = json.loads(saved_case(tmp_path))
+    assert case["agents"] == ["codex", "claude"]
+    assert case["witnesses"] == []
+    assert "Appointed by the Prime Minister" in result.output
+
+
+def test_a_member_may_be_recused_from_one_case(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "default_agents", coding_bench)
+
+    result = runner.invoke(cli.app, [
+        "consider", ENGINEERING_PROBLEM, "--recuse", "codex",
+        "--allow-member", "claude", "--root", str(tmp_path),
+    ])
+    assert result.exit_code == 0, result.output
+
+    case = json.loads(saved_case(tmp_path))
+    assert case["agents"] == ["claude"], "the recused member stood down; the appointed one sat"
+    assert "recused" in case["policy"]["excluded_members"]["codex"]
+
+
+def test_doctor_reports_standing_alongside_capability(monkeypatch):
+    monkeypatch.setattr(cli, "default_agents", coding_bench)
+    monkeypatch.setattr(cli, "all_adapters", coding_bench)
+
+    result = runner.invoke(cli.app, ["doctor", "--question-type", "engineering"])
+
+    assert result.exit_code == 0, result.output
+    assert "not appointed" in result.output
+    assert "Capability determines who may serve" in result.output

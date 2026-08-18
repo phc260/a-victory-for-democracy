@@ -98,6 +98,18 @@ class AgentProfile(BaseModel):
         return Chamber.ENGINEERING if self.has_execution_environment else Chamber.GENERAL
 
 
+class Appointment(StrEnum):
+    """What an agent has been appointed as for one case.
+
+    Distinct from `Capability`, which says what it *could* do, and from
+    `CommitteeRole`, which says which hat it wears for one invocation. An agent may
+    be capable of judging a dispute and appointed only to give evidence in it.
+    """
+    MEMBER = "Committee Member"
+    WITNESS = "Witness"
+    EXECUTOR = "Executor"
+
+
 class CommitteeRole(StrEnum):
     """The hat an agent wears for one invocation. Not a permanent classification."""
     VOTING_MEMBER = "Voting Committee Member"
@@ -117,9 +129,13 @@ class CommitteeRoster(BaseModel):
     answers a question the wrong room was chosen for:
 
     - attached: configured and offered to the Committee;
-    - voting: enfranchised for this question type;
+    - voting: enfranchised for this question type *and* appointed to sit;
     - participating: enfranchised and available for this case;
     - unavailable: enfranchised but absent — still a member.
+
+    Witnesses are a fifth thing and deliberately not a member list: an agent the
+    Committee may summon for evidence, which gives it no vote and does not count
+    towards quorum. An absent witness is not an empty seat.
     """
     voting_members: list[str] = []
     participating_members: list[str] = []
@@ -140,6 +156,18 @@ class CommitteeRoster(BaseModel):
     # True when the preferred committee for this question type could not be formed.
     franchise_fallback: bool = False
 
+    # --- appointment (v0.4.0) ---
+    # Non-voting agents this Committee may summon for evidence: available, holding an
+    # execution environment, and not seated — whether the question did not enfranchise
+    # them or policy did not appoint them. Defaulted, so older records load unchanged.
+    witnesses: list[str] = []
+    # Members seated against standing policy, by explicit appointment.
+    appointed_members: list[str] = []
+    # Every agent present and able to author a patch, whether or not it sat and
+    # whether or not it testified. Execution is its own appointment: an agent does
+    # not have to give evidence to be fit to implement the decision.
+    executor_candidates: list[str] = []
+
     @property
     def has_quorum(self) -> bool:
         return len(self.participating_members) >= self.minimum_quorum
@@ -156,6 +184,58 @@ class CommitteeRoster(BaseModel):
     def degraded(self) -> bool:
         """A seat is empty. The Committee still sits, but not at full strength."""
         return bool(self.unavailable_members)
+
+    @computed_field
+    @property
+    def sole_member(self) -> bool:
+        """One member turned up. Advice was taken; a Committee did not deliberate.
+
+        A legitimate condition, not an error — a question may enfranchise exactly one
+        of the attached members, and manufacturing a second to keep the room company
+        would be worse. It is recorded so nothing downstream can present one member's
+        view as the agreement of a Committee.
+        """
+        return len(self.participating_members) == 1
+
+    @property
+    def _unconflicted_executors(self) -> list[str]:
+        """Executor candidates that did not vote on the recommendation."""
+        return [c for c in self.executor_candidates if c not in self.participating_members]
+
+    @computed_field
+    @property
+    def executors(self) -> list[str]:
+        """Who is suggested to carry the decision out.
+
+        Committee membership and execution are separate appointments, so the pool is
+        every agent that can author a patch — a witness, an agent that did neither,
+        or in the last resort a member. A member is not preferred: an agent should
+        not implement its own recommendation while somebody else could. Nor is
+        Committee service a disqualification, so when no other candidate exists the
+        member is still named, with `executor_conflict` set against it.
+
+        Derived, and advisory in the strictest sense: AVFD names an executor and
+        never invokes one. No code path here writes to a repository.
+        """
+        return self._unconflicted_executors or list(self.executor_candidates)
+
+    @computed_field
+    @property
+    def executor_conflict(self) -> bool:
+        """True when everyone fit to implement also voted on what to implement.
+
+        Not an error and not a bar. It is the fact a human needs in order to decide
+        whether to approve the nomination anyway.
+        """
+        return bool(self.executor_candidates) and not self._unconflicted_executors
+
+    def appointment(self, member: str) -> Appointment | None:
+        """What this agent is for this case, if anything."""
+        if member in self.voting_members:
+            return Appointment.MEMBER
+        if member in self.witnesses:
+            return Appointment.WITNESS
+        return None
 
     @computed_field
     @property
@@ -300,6 +380,10 @@ class CommitteeContext(BaseModel):
     """The institutional context handed to one agent for one invocation."""
     case_id: str
     identity: str
+    # What this agent is for the case, and which hat it wears for this call. A
+    # witness invoked for evidence and a member invoked for evidence do the same
+    # work; only one of them then votes on what it found.
+    appointment: Appointment = Appointment.MEMBER
     role: CommitteeRole = CommitteeRole.VOTING_MEMBER
     authority: str = ADVISORY_ONLY
     roster: CommitteeRoster
@@ -469,6 +553,15 @@ class NoteProvenance(BaseModel):
     avfd_version: str
     generated_at: str
     question_type: QuestionType = QuestionType.GENERAL_DELIBERATION
+    # Who is to carry the note out, and who gave evidence without voting on it.
+    # Named, never invoked: AVFD writes to no repository, so an executor is a
+    # recommendation to a human about who should do the work. Defaulted, so notes
+    # written before appointments existed still load.
+    executors: list[str] = []
+    witnesses: list[str] = []
+    # True when every agent fit to implement also voted on the recommendation. The
+    # nomination stands; it wants the Prime Minister's approval before it is acted on.
+    executor_conflict: bool = False
 
 
 class NoteDraft(BaseModel):

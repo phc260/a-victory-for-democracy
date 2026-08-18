@@ -1,10 +1,10 @@
 from __future__ import annotations
 from avfd.agents.base import CODING_AGENT
-from avfd.agents.cli_common import command_exists, extract_json, run_command
+from avfd.agents.cli_common import CommandBacked, extract_json, run_command
 from avfd.agents.deliberating import DeliberatingAgent
 
 
-class GeminiCliAgent(DeliberatingAgent):
+class GeminiCliAgent(CommandBacked, DeliberatingAgent):
     """The Gemini CLI, attached as a coding agent.
 
     Uses the documented non-interactive form `gemini -p <prompt>`. No structured-output
@@ -19,9 +19,7 @@ class GeminiCliAgent(DeliberatingAgent):
     name = "gemini-cli"
     display_name = "Gemini CLI"
     profile = CODING_AGENT
-
-    async def available(self) -> bool:
-        return await command_exists("gemini")
+    command = "gemini"
 
     async def _ask(self, prompt: str) -> dict:
         out, _ = await run_command(["gemini", "-p", prompt])

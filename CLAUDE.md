@@ -9,8 +9,9 @@ uv sync --extra dev          # install, with pytest and pytest-asyncio
 uv run pytest -q             # full suite (fast: no real agent is ever spawned)
 uv run pytest tests/test_franchise.py -q                       # one file
 uv run pytest tests/test_evidence.py::test_a_failed_investigation_costs_no_seat  # one test
-uv run avfd doctor           # adapters, capabilities, and the committee per question type
+uv run avfd doctor           # adapters, capabilities, standing, and the committee per question
 uv run avfd consider "..." --question-type engineering --root <scratch-dir>
+uv run avfd consider "..." --allow-member claude --root <scratch-dir>   # appoint an agent policy bars
 ```
 
 `consider` spawns real agents and costs real model time. Pass `--root` somewhere outside the
@@ -25,11 +26,13 @@ There is no linter or formatter configured. Match the surrounding style: comment
 ## Architecture
 
 AVFD convenes independent AI agents, has each commit a position under seal, establishes what
-they actually disagree about, gathers evidence on those points, and counts the result. Two
+they actually disagree about, gathers evidence on those points, and counts the result. Three
 principles account for most of the structure:
 
 > Reasoning models govern by default; coding agents may deliberate and vote where
 > executable evidence is central.
+
+> Capability determines who may serve. Policy determines who does serve.
 
 > Independent opinions first. The right questions second. Evidence third. Decision last.
 
@@ -41,6 +44,7 @@ deliberation. Change the rule *there*, not in `engine.py`:
 | Module | Question it answers |
 | --- | --- |
 | `franchise.py` | who is enfranchised for this question type |
+| `appointment.py` | who is permitted to sit, and what an agent is for one case |
 | `voting.py` | when a group of members carries the room |
 | `question.py` | what kind of question this is |
 | `sealing.py` | when an opening position may be read |
@@ -49,6 +53,37 @@ deliberation. Change the rule *there*, not in `engine.py`:
 
 `engine.py` orchestrates; it should not grow membership, counting, docket, or
 change-detection logic of its own.
+
+### Capability is not entitlement
+
+> Capability determines who may serve. Policy determines who does serve.
+
+`franchise.select()` runs two stages in order: capability matching, then
+`appointment.CommitteePolicy`. The policy is applied *first* and cannot be overturned from
+below — a barred agent is seated by no chamber, no fallback, and no shortfall, or the
+policy would fail exactly when it mattered. `appointment.py` reads no capability; keep it
+that way.
+
+`Appointment` (models.py) is what an agent is for a *case* — MEMBER / WITNESS / EXECUTOR —
+and is distinct from `CommitteeRole`, the hat it wears for one *invocation*. A member
+gathering evidence and a witness gathering evidence are handed the same role; only one of
+them votes on what it found.
+
+Witnesses: `_gather_evidence` takes members and summoned witnesses together and treats them
+identically. They never reach `_run_phase`, `participating_members`, quorum, or the tally,
+and none is summoned on a `GENERAL_DELIBERATION` question.
+
+Executors are a separate appointment, not a consequence of the witness one. The pool is
+`executor_candidates` — present and holding `patch-authoring`, seated or not — and
+`CommitteeRoster.executors` prefers those that did not vote, falling back to those that did
+with `executor_conflict` set rather than nominating nobody. Never couple the two roles
+again, and never let a conflicted nomination pass unflagged. An executor is named in an
+Implementation Note and never invoked: no code path writes to a repository.
+
+The standing policy (which provider is barred, and why) is configuration and lives in
+`cli.py`; `--allow-member` and `--recuse` are the Prime Minister's per-case levers.
+`CommitteePolicy.max_rounds` is a ceiling; `token_budget` is recorded and **not enforced**,
+and the case file says so — never report it as a limit that held.
 
 ### Membership is a function of the question, not a property of the agent
 
@@ -62,24 +97,35 @@ chamber for `ENGINEERING`, both for `MIXED`. If the preferred chamber cannot rea
 the franchise widens to the other and the roster is marked `franchise_fallback`; with
 nowhere to widen, the shortfall surfaces as a lost quorum instead.
 
-`CommitteeRoster` keeps four states apart, and code that conflates them is wrong:
-**attached** (configured) / **voting** (enfranchised for this question) / **participating**
-(enfranchised and available) / **unavailable** (enfranchised and absent). A member the
-question does not enfranchise goes in `excluded_members` with a reason — it is *not* an
-empty seat and must not degrade the session.
+`CommitteeRoster` keeps four member states apart, and code that conflates them is wrong:
+**attached** (configured) / **voting** (enfranchised for this question *and* appointed) /
+**participating** (enfranchised and available) / **unavailable** (enfranchised and absent).
+A member the question does not enfranchise goes in `excluded_members` with a reason — it is
+*not* an empty seat and must not degrade the session.
+
+`witnesses` is a fifth list and deliberately not a member state: no vote, no quorum weight,
+and an absent one is not an empty seat.
 
 ### Adapters supply four things
 
 `DeliberatingAgent` (`agents/deliberating.py`) implements every phase once. An adapter
-supplies `name`, `profile`, `available()`, and `_ask(prompt) -> dict`. Do not reimplement a
-phase in an adapter — which prompt each phase uses and how the reply is validated is
+supplies `name`, `profile`, `_ask(prompt) -> dict`, and how it is reached: a `command` if it
+inherits `cli_common.CommandBacked` (which then answers `configured` and `available()` from
+`PATH`), or its own `available()` otherwise. Do not reimplement a phase in an adapter — which prompt each phase uses and how the reply is validated is
 protocol, and belongs in `deliberating.py` and `prompting.py`.
 
 Coding agents (`claude.py`, `codex.py`, `gemini.py`) drive CLIs and carry `CODING_AGENT`.
 API deliberators (`anthropic_api.py`, `openai_api.py`, `gemini_api.py`) POST via stdlib
 `urllib` in `api_common.py` and carry `DELIBERATOR` — no repository, no shell, no SDK
-dependency. `configured` (credential present) is distinct from `available()`: an
-unconfigured provider is not attached at all, so it never reports as a missing member.
+dependency. Transport does not decide the chamber: `ant.py` drives a CLI and carries
+`DELIBERATOR`, so it sits in the general chamber like any other member with no execution
+environment.
+
+`configured` is what this machine can reach — a credential for an API adapter, the command
+on `PATH` for a `CommandBacked` one — and is distinct from `available()`. A provider that
+fails it is not attached at all, so it never reports as a missing member and never degrades
+a session. Nothing requires a particular provider; `AVFD_REQUIRED_MEMBERS` (`cli.py`) is the
+only way a member becomes compulsory.
 
 ### The phase order is the protocol
 
@@ -95,7 +141,8 @@ any one of them alone is a convention rather than a guarantee.
 
 ### Evidence flows back into deliberation
 
-Each round, members with an execution environment run `investigate()`. The accumulated
+Each round, members *and summoned witnesses* with an execution environment run
+`investigate()`; only the members then argue about it. The accumulated
 record and the docket live on `CommitteeContext` and are rebuilt several times per round —
 that is why `consider()` defines a local `contexts_for(round_no)` closing over `record` and
 `docket`, and calls it again after each phase that adds to either, rather than building
@@ -129,15 +176,22 @@ Three engine behaviours are intentional and easy to "fix" by mistake:
   the same standard as concluding the case. Whatever is still live at the end is marked
   `UNRESOLVED` and reported by name — never dropped.
 - **One member, one vote.** `tally_votes` has no capability term. Execution capability buys
-  relevance to a question, never weight in it.
+  relevance to a question, never weight in it — and no seat at all by itself.
+- **Evidence is not a vote.** A witness's artifacts carry exactly the weight a member's
+  would; what a witness never gets is a position, a challenge, a revision, or a tally entry.
 - **N-agent, no fixed threshold.** Nothing may assume three members or simple majority;
-  the threshold is a `DecisionRule`.
-- **Derived roster fields stay derived.** `attendance`, `degraded`, `joint`, and
-  `chambers_represented` are `@computed_field`s so a record can never contradict its own
-  membership lists.
+  the threshold is a `DecisionRule`. N includes one: the default quorum is one, and a
+  question that enfranchises a single member is heard by it rather than padded out.
+- **A room of one never reports agreement.** Every `DecisionRule` says one member carries
+  the room, so `voting.status_for` checks `sole_member` first and refers the matter to the
+  Prime Minister. `CommitteeRoster.sole_member` and the `SOLE MEMBER` banners exist so the
+  condition is on the record and in front of the member itself.
+- **Derived roster fields stay derived.** `attendance`, `degraded`, `sole_member`,
+  `executors`, `executor_conflict`, `joint`, and `chambers_represented` are
+  `@computed_field`s so a record can never contradict its own membership lists.
 - **Old records must still load.** Every field added to `CommitteeRoster`, `FinalReport`, or
-  `NoteProvenance` needs a default; tests load v0.1.0-era JSON, and `.avfd/cases/` in this
-  repo holds real ones. The one deliberate break is v0.2.0 evidence, whose `claim` field
+  `NoteProvenance` needs a default; tests load v0.1.0-era JSON directly, and any
+  `.avfd/cases/` a user has kept must still open. The one deliberate break is v0.2.0 evidence, whose `claim` field
   became `finding` in v0.3.0 — v0.2.0 never left this repository, so no shim exists. Renaming
   a *required* field again would break reports for real.
 
@@ -145,7 +199,9 @@ Three engine behaviours are intentional and easy to "fix" by mistake:
 
 `tests/fakes.py` provides `FakeAgent` (general chamber), `CodingFake` (execution
 environment, returns canned evidence), `FramingFake` (raises disputed questions and can
-declare them resolved), `NonDeliberatingFake`, `UnavailableFake`, and `NoteFake`. Nothing in
+declare them resolved), `NonDeliberatingFake`, `UnavailableFake`, and `NoteFake`. A fake
+that must both run things and ratify a note needs `NoteFake` with `profile = CODING_AGENT`;
+`CodingFake` cannot review notes. Nothing in
 the suite spawns a real agent or touches the network; CLI tests monkeypatch
 `cli.default_agents`.
 
@@ -159,8 +215,9 @@ asserts that no other member's content leaks into a proposal prompt by checking 
 literal strings `"a claim"` and `"because"` — the fakes' claim text. Introducing either
 phrase into shared prompt copy fails that test for a reason unrelated to what you changed.
 
-New membership or counting rules belong in `tests/test_franchise.py`, protocol safeguards in
-`tests/test_sealing.py` and `tests/test_disputes.py`. All of them use anonymous members
+New membership or counting rules belong in `tests/test_franchise.py`, appointment and
+witness rules in `tests/test_appointment.py`, protocol safeguards in `tests/test_sealing.py`
+and `tests/test_disputes.py`. All of them use anonymous members
 (`reasoner-1`, `coder-1`) so a rule cannot be satisfied by naming a provider.
 
 ## Docs

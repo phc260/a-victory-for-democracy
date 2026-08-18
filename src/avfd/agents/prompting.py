@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json
 from avfd.models import (
+    Appointment,
     CommitteeContext,
     EvidenceKind,
     EvidenceStance,
@@ -10,6 +11,7 @@ from avfd.models import (
     QuestionType,
     Revision,
 )
+from avfd.voting import SOLE_MEMBER
 
 RULES = """You are a member of a deliberative committee. You advise; you do not act.\nDo not edit files, apply patches, or run destructive commands, and do not claim authority over the human decision-maker.\nReturn ONLY valid JSON matching the requested shape.\nBe willing to change your mind when another argument is stronger.\n"""
 
@@ -83,6 +85,24 @@ NO_EXECUTION_STANDING = (
     "observed them. Where the answer turns on what the code does, say what evidence\n"
     "would settle it and leave its production to the members who can."
 )
+# What an agent is *for this case*, as distinct from what it can do. A witness that
+# built the thing under discussion is the most useful witness available and the worst
+# possible judge of it, and is told so in those terms.
+MEMBER_STANDING = (
+    "You are one voting member of this Committee.\n"
+    "The other voting members are independent peers."
+)
+WITNESS_STANDING = (
+    "You are a witness before this Committee, not a member of it.\n"
+    "You were summoned for what you can establish, not for your view of the outcome.\n"
+    "You hold no vote, you will not be asked for a recommendation, and nothing you\n"
+    "report will be counted as support for one.\n"
+    "Answer the Committee's disputed questions with artifacts: run it, measure it,\n"
+    "reproduce it, read the source, and report what you observed — including whatever\n"
+    "cuts against the position you would have argued for.\n"
+    "If you wrote or changed the code under discussion, say what you know about it\n"
+    "plainly. Explaining your own work is what a witness is for. Defending it is not."
+)
 EVIDENCE_STANDARD = (
     "Statements about what a system actually does belong in the evidence record:\n"
     "test results, benchmarks, diffs, failing examples, corpus measurements,\n"
@@ -125,11 +145,37 @@ def committee_context_block(context: CommitteeContext) -> str:
         "Record this limitation in your position rather than answering past it.\n"
         if roster.franchise_fallback else ""
     )
+    # A member sitting alone is told so. Left unsaid, it would write as though it had
+    # been agreed with, and the one thing a room of one cannot report is agreement.
+    # The instruction that follows is addressed to whoever holds the seat; a witness
+    # is told the condition, since it bears on the record, and not told to argue with
+    # itself about a recommendation it will never make.
+    sitting_alone = context.appointment is Appointment.MEMBER and roster.sole_member
+    alone = (
+        "\nCOMMITTEE STATUS: SOLE MEMBER\n"
+        f"{SOLE_MEMBER}\n"
+        + (
+            "Nobody will cross-examine what you write. Do the adversarial work yourself:\n"
+            "state the strongest case against your own recommendation, and say what you\n"
+            "would want a second member to test. Do not write as though the Committee\n"
+            "concurred.\n"
+            if sitting_alone else ""
+        )
+        if roster.sole_member else ""
+    )
     excluded = (
         "\n".join(f"- {roster.label(m)} — {reason}" for m, reason in roster.excluded_members.items())
         or "- None"
     )
     chambers = _bullets([str(c) for c in roster.chambers_represented])
+    # Named so the Committee knows what it may ask for. A member that wants a test run
+    # raises the question on the docket; the witnesses answer it with artifacts.
+    witnesses = (
+        "\nWitnesses the Committee may summon (non-voting):\n"
+        f"{_bullets(roster.labels(roster.witnesses))}\n"
+        if roster.witnesses else ""
+    )
+    standing = MEMBER_STANDING if context.appointment is Appointment.MEMBER else WITNESS_STANDING
     return (
         "COMMITTEE CONTEXT\n\n"
         f"Case: {context.case_id}\n\n"
@@ -148,9 +194,10 @@ def committee_context_block(context: CommitteeContext) -> str:
         f"Chambers represented:\n{chambers}\n\n"
         f"Attendance:\n- {roster.attendance}\n\n"
         f"Minimum quorum:\n- {roster.minimum_quorum}\n"
-        f"{degraded}{fallback}\n"
-        "You are one voting member of this Committee.\n"
-        "The other voting members are independent peers.\n\n"
+        f"{witnesses}"
+        f"{degraded}{fallback}{alone}\n"
+        f"Your appointment for this case:\n- {context.appointment}\n\n"
+        f"{standing}\n\n"
         f"{EQUAL_WEIGHT}\n\n"
         f"{EVIDENCE_STANDARD}\n\n"
         f"{MEMBERSHIP_RULE}\n\n"

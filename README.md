@@ -15,9 +15,12 @@ recommendation with the disagreement still attached — and you remain the decis
 
 > **Independent opinions first. The right questions second. Evidence third. Decision last.**
 
-Which agents sit depends on what you are asking. A question about risk or architecture goes
-to reasoning models; a question about which patch fixes the bug goes to agents that can run
-the tests. See [Choosing who deliberates](#choosing-who-deliberates).
+Which agents sit depends on what you are asking, and on who is appointed to sit. A question
+about risk or architecture goes to reasoning models; a question about which patch fixes the
+bug goes to agents that can run the tests — but capability alone seats nobody, and an agent
+that holds no seat can still be summoned to give evidence. See
+[Choosing who deliberates](#choosing-who-deliberates) and
+[Who may sit, and who does](#who-may-sit-and-who-does).
 
 - **User's manual:** this file
 - **Design rationale:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
@@ -47,9 +50,10 @@ API providers are reached over the standard library, with no SDK to install.
 uv run avfd doctor
 ```
 
-Shows every adapter AVFD knows, what each can do, whether it is configured, and which
-committee would sit on each kind of question. Run it first — it tells you whether you have
-enough members to deliberate at all.
+Shows every adapter AVFD knows, what each can do, whether it is attached (and what is
+missing if not), whether policy lets it hold a seat, and which committee would sit on each
+kind of question. Run it first — it tells you who is actually available to deliberate, and
+who is only available to give evidence.
 
 ```bash
 uv run avfd consider "Should this desktop app bundle its ML model or download it on first launch?"
@@ -62,27 +66,35 @@ the outcome, and writes a case record under `.avfd/cases/`.
 
 ## Setting up the Committee
 
-You need **at least two available members** to deliberate. Members come from two places.
+Members come from two places. A member is **attached** when this machine can actually reach
+it: the command is installed, or the credential is set. Everything else follows from that —
+you do not tell AVFD who exists.
 
-### Coding agents (CLI)
+### Members reached by a local command
 
 Attached automatically if the command is on your `PATH`. No configuration.
 
-| Member | Command |
-| --- | --- |
-| Claude Code | `claude` |
-| Codex | `codex` |
-| Gemini CLI | `gemini` — implemented, not attached by default |
+| Member | Command | Chamber | Id |
+| --- | --- | --- | --- |
+| Claude (ant CLI) | `ant` (override with `AVFD_ANT_COMMAND`) | general deliberation | `ant` |
+| Claude Code | `claude` | engineering | `claude` |
+| Codex | `codex` | engineering | `codex` |
+| Gemini CLI | `gemini` | engineering | `gemini-cli` |
+
+The `ant` member is Claude with no repository and no shell, so it sits in the general
+chamber — useful where your entitlement is a subscription rather than separately billed API
+access. Claude Code is the same provider *with* a harness, which is why the two sit in
+different chambers and never stand in for each other.
 
 ### Reasoning models (API)
 
 Attached when the credential is present in your environment.
 
-| Member | Set | Model override |
-| --- | --- | --- |
-| Claude (Messages API) | `ANTHROPIC_API_KEY` | `AVFD_ANTHROPIC_MODEL` |
-| GPT (Responses API) | `OPENAI_API_KEY` | `AVFD_OPENAI_MODEL` |
-| Gemini (API) | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | `AVFD_GEMINI_MODEL` |
+| Member | Set | Model override | Id |
+| --- | --- | --- | --- |
+| Claude (Messages API) | `ANTHROPIC_API_KEY` | `AVFD_ANTHROPIC_MODEL` | `claude-api` |
+| GPT (Responses API) | `OPENAI_API_KEY` | `AVFD_OPENAI_MODEL` | `gpt` |
+| Gemini (API) | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | `AVFD_GEMINI_MODEL` | `gemini` |
 
 ```bash
 export ANTHROPIC_API_KEY=...
@@ -90,23 +102,34 @@ export OPENAI_API_KEY=...
 uv run avfd doctor          # both now appear as attached
 ```
 
-A provider you have no key for is **not attached at all**, rather than attached and
-permanently absent — an unconfigured provider is not a missing member and will not make
-every session look degraded.
+A provider you cannot reach — no key, or no command installed — is **not attached at all**,
+rather than attached and permanently absent. It is a capability this deployment does not
+have, not a configuration error: nothing fails at startup, `doctor` reports it plainly, and
+no session is marked degraded for want of a member you never had. `avfd doctor` says which
+is missing, `not installed` or `no credential`.
+
+**Nothing requires an OpenAI key, or any other particular provider.** AVFD sits with whoever
+is actually there.
 
 Model identifiers are configuration, not protocol. The defaults may be ahead of or behind
 what your account can reach; if a call fails with an unknown-model error, set the matching
 `AVFD_*_MODEL` variable.
 
-### Attaching the Gemini CLI
-
-It is written and tested but left out of the default roster while there is no subscription.
-To attach it, add `GeminiCliAgent()` to `default_agents()` in [`src/avfd/cli.py`](src/avfd/cli.py).
-Nothing else needs to change.
-
 > The Gemini *CLI* and the Gemini *API* are separate members. The CLI has a repository and a
 > shell, so it votes on engineering questions; the API has neither, so it votes on questions
-> of judgement.
+> of judgement. The same is true of `ant` and Claude Code.
+
+### Insisting on a member
+
+By default nothing is compulsory. If a particular member must be in the room, name it and a
+case that cannot seat it stops rather than proceeding quietly without it:
+
+```bash
+export AVFD_REQUIRED_MEMBERS=ant,codex     # member ids, from the tables above
+```
+
+`--quorum N` does the same for size: it refuses to sit with fewer than `N` participating
+members. The default is 1.
 
 ---
 
@@ -120,6 +143,101 @@ Membership is decided per question, not per agent.
 | `engineering` | agents that can run code | which implementation is correct, which patch fixes it, which is faster, does the bug reproduce |
 | `mixed` | both, as a joint committee | a dispute with an engineering part *and* a judgement part |
 | `auto` *(default)* | read from the problem statement | anything |
+
+The committee is whoever your deployment has, filtered by the question **and** by who is
+appointed to sit. With `ant`, Claude Code, and Codex attached under the default policy:
+
+```text
+Broad design or risk question   →  Claude (ant CLI)
+Pure engineering dispute        →  Codex          · witness: Claude Code
+Mixed question                  →  Claude (ant CLI) + Codex   · witness: Claude Code
+```
+
+Nobody is added to round out a number. The first two are rooms of one, and say so.
+
+---
+
+## Who may sit, and who does
+
+> **Capability determines who may serve. Policy determines who does serve.**
+
+Being able to answer a question is not a right to vote on it. Selection runs in two stages:
+
+```text
+question → capability matching → eligible candidates
+         → appointment policy  → the actual Committee
+```
+
+Three standings are kept apart, and one agent may hold more than one:
+
+| Standing | May | Votes |
+| --- | --- | --- |
+| **Committee Member** | open under seal, frame disputed questions, challenge, revise, vote | yes |
+| **Witness** | inspect the repository, reproduce a bug, run tests, benchmark, produce a diff, explain code it wrote | no |
+| **Executor** | carry the decision out afterwards — named in the Implementation Note, never invoked by AVFD | no |
+
+**Claude Code is a witness and executor by default, not a member.** Two reasons, neither of
+them about what it can do: its context is wanted for the implementation work rather than for
+the argument about it, and an agent that wrote the code under review is the wrong agent to
+vote on whether the code is right. It is still summoned every round of an engineering or
+mixed case, sees the disputed questions, and its evidence enters the record in full — it
+simply does not vote on what it found.
+
+The Committee reaches a witness through the docket. A member that wants something run raises
+it as a disputed question; every witness sees the docket each round and answers with
+artifacts. No witness is summoned on a question of judgement: nothing there is settled by
+running something, and a harness summoned to answer it would smuggle back in exactly the
+influence the chambers keep out.
+
+### Who implements
+
+> Committee membership and execution are separate appointments.
+
+The executor is chosen from every agent present that can author a patch — whether it sat,
+testified, or did neither:
+
+```text
+executor-capable agents present
+        ↓
+prefer one that did not vote on this recommendation
+        ↓
+suggested executor
+```
+
+A member is not preferred, since an agent should not implement its own recommendation while
+somebody else could. Nor does Committee service disqualify it: where every capable agent
+also voted, the nomination stands and is flagged — in the terminal and in the note — as
+wanting the Prime Minister's approval. It is never silently dropped and never silently made.
+
+So Claude Code is normally witness **and** executor; appointed to a seat for some case, it
+gives up the automatic nomination but not its eligibility.
+
+### The Prime Minister's levers
+
+```bash
+uv run avfd consider "..." --allow-member claude    # appoint an agent policy would not seat
+uv run avfd consider "..." --recuse codex           # withdraw a seat for this case
+```
+
+`--allow-member` is the override: no exclusion is permanent, and none is a property of the
+agent. `--recuse` is the other direction — the conflict-of-interest lever, for a member that
+should give evidence on this case but not judge it. On an engineering or mixed question, a
+recused or unappointed agent with an execution environment becomes a witness; nothing is
+lost but the vote.
+
+Standing policy lives in `DEFAULT_POLICY` in [`src/avfd/cli.py`](src/avfd/cli.py), which is
+also where a future budget would go:
+
+```python
+CommitteePolicy(
+    excluded_members={"claude": "reserved for implementation work..."},
+    allowed_members=frozenset(),
+    max_rounds=None,      # a ceiling on rounds; policy may spend less, never more
+    token_budget=None,    # recorded in the case file, NOT enforced yet
+)
+```
+
+`avfd doctor` shows each agent's capabilities and its standing side by side.
 
 ```bash
 uv run avfd consider --question-type engineering \
@@ -182,31 +300,45 @@ that are not negotiable, and what you have already ruled out, than with a one-li
 ### The roster
 
 ```text
-      Committee in session — MIXED
-┌──────────────────┬──────────────────────┬───────────────┐
-│ Committee member │ Chamber              │ Status        │
-├──────────────────┼──────────────────────┼───────────────┤
-│ ● GPT            │ General deliberation │ Participating │
-│ ● Claude         │ General deliberation │ Participating │
-│ ● Codex          │ Engineering          │ Participating │
-│ ○ Claude Code    │ Engineering          │ Unavailable   │
-└──────────────────┴──────────────────────┴───────────────┘
-Attendance: 3/4
+                              Committee roster — MIXED
+┏━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Committee member   ┃ Chamber              ┃ Status                                     ┃
+┡━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ ● Claude (ant CLI) │ General deliberation │ Participating                              │
+│ ● Codex            │ Engineering          │ Participating                              │
+│ ◇ Claude Code      │ Engineering          │ Witness (non-voting) — reserved for        │
+│                    │                      │ implementation work, and would be judging  │
+│                    │                      │ code it may have written; summoned as a    │
+│                    │                      │ witness rather than seated                 │
+└────────────────────┴──────────────────────┴────────────────────────────────────────────┘
+Mixed question: a joint committee. The engineering chamber answers what the code does; the
+general chamber answers what should be accepted.
+Witnesses the Committee may summon: Claude Code — evidence only, no vote.
+Suggested executor: Claude Code — carries the decision out.
+Attendance: 2/2
+Joint committee: General deliberation: 1, Engineering: 1
 ```
 
 - **●  Participating** — voting on this case.
 - **○  Unavailable** — entitled to vote, but absent. An empty seat; the session is marked
   `DEGRADED` and agreement among those present is never reported as agreement of the full
-  Committee.
+  Committee. In practice you see this when a member dies mid-case, since an unreachable
+  provider is never attached in the first place.
 - **·  Not seated** — attached, but this kind of question does not enfranchise it. Shown
   with the reason. This is *not* an empty seat and does not degrade anything.
+- **◇  Witness** — attached, holds no seat, and may be summoned for evidence. Not a member,
+  not counted towards quorum, and never in the tally.
 
-Two banners are worth stopping for:
+Three banners are worth stopping for:
 
 | Banner | Meaning |
 | --- | --- |
 | `COMMITTEE STATUS: DEGRADED` | a member that should be here is missing |
 | `COMMITTEE STATUS: FALLBACK MEMBERSHIP` | the preferred committee for this question could not be formed, so the other chamber was seated to make up the numbers. The answer is worth less. Fix it by configuring more members of the right kind. |
+| `COMMITTEE STATUS: SOLE MEMBER` | one member sat. Legitimate — a question may enfranchise exactly one of the members you have — but nobody cross-examined it, so what you have is advice rather than a finding of a Committee. It concludes `REFERRED_TO_PRIME_MINISTER`. |
+
+A room of one is not padded out. AVFD will not seat a member the question does not
+enfranchise merely to make the Committee a more comfortable size.
 
 ### The outcome
 
@@ -216,7 +348,7 @@ Two banners are worth stopping for:
 | `MAJORITY_RECOMMENDATION_WITH_DISSENT` | a group carried the room; the dissent is reported in full |
 | `SPLIT_RECOMMENDATION` | no group carried the room |
 | `INSUFFICIENT_EVIDENCE` | the members judged they could not decide |
-| `REFERRED_TO_PRIME_MINISTER` | no procedural conclusion within the round limit — it is yours to settle |
+| `REFERRED_TO_PRIME_MINISTER` | no procedural conclusion within the round limit, **or** one member sat and there was nobody to agree with it — it is yours to settle |
 
 Status is **counted** from the members' final recommendations, not asked for, so a dissent
 cannot be reported away. A dissenting member's recommendation and its unresolved objections
@@ -281,6 +413,10 @@ Evidence on the record:
   bears on gpt-r0-c1 answers Q1
 ```
 
+Evidence comes from seated members that can run things **and** from witnesses, on identical
+terms — the record attributes each artifact to whoever produced it, and a witness's evidence
+is weighed like anyone else's. Only the vote afterwards is different.
+
 Each artifact says which way it cuts, and arrives fastened to what it bears on: the claim
 identifiers it tests (`codex-r0-c2` is Codex's second claim from its opening position) and
 the disputed question it was gathered to answer. Where a command is shown, you can re-run it
@@ -304,7 +440,7 @@ recommendation rests on claims of that kind.
 
 ```text
 .avfd/cases/<case-id>/
-├── case.json                  # problem, question type, roster, decision rule
+├── case.json                  # problem, question type, roster, witnesses, policy, decision rule
 ├── opening-positions.json     # what each member thought before it heard anyone, with digests
 ├── round-01/
 │   ├── proposals.json
@@ -353,7 +489,11 @@ The procedure is deliberately narrow:
 
 A note carries an objective, required changes, constraints, acceptance criteria,
 verification steps, unresolved questions, and provenance identifying the case, its question
-type, the drafter, and the ratifying members.
+type, the drafter, the ratifying members, any witness that gave evidence without voting,
+and a suggested executor — an agent present and able to author a patch, preferring one that
+did not vote on the recommendation. Where every candidate also voted, the nomination stands
+with a warning that it wants your approval. Only members ratify; a witness gave evidence and
+does not vote on the note either.
 
 A note is advisory. It records what the Committee agreed so a human can act on it; it never
 authorizes AVFD to modify a repository.
@@ -367,6 +507,8 @@ authorizes AVFD to modify a repository.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--question-type`, `-q` | `auto` | show the committee for one question type; `auto` shows all three |
+| `--quorum` | `1` | smallest committee that may sit |
+| `--allow-member` | — | preview the roster with an agent policy would not seat; repeatable |
 
 ### `avfd consider`
 
@@ -377,6 +519,9 @@ authorizes AVFD to modify a repository.
 | `--gui`, `-g` | off | compose in a browser window, and open the outcome page after |
 | `--question-type`, `-q` | `auto` | `general`, `engineering`, `mixed`, or `auto` |
 | `--max-rounds` | `3` | hard deliberation limit (1–10) |
+| `--quorum` | `1` | smallest committee that may sit |
+| `--allow-member` | — | appoint an agent standing policy would not seat; repeatable |
+| `--recuse` | — | withdraw a member's seat for this case; it may still give evidence; repeatable |
 | `--root` | cwd | where `.avfd/cases/` is written |
 
 ### `avfd implementation-note <case-id>`
@@ -392,19 +537,26 @@ or falsely unanimous case).
 
 ## Troubleshooting
 
-**`Committee quorum not met: 1/2 participating`**
-Fewer than two members are available. Run `avfd doctor` to see who is attached and why the
-others are not. Either install a missing CLI, set an API key, or lower the bar in
-`default_agents()` — but a one-member committee is not a committee.
+**`Committee quorum not met: 0/1 participating`**
+Nobody is available. Run `avfd doctor` to see who is attached and why the others are not,
+then install a missing CLI or set an API key. If you raised `--quorum`, this is the bar you
+asked for.
+
+**`COMMITTEE STATUS: SOLE MEMBER` on an engineering question**
+Your only appointed engineering member is sitting alone — likely because the implementation
+agent is a witness by default. That is working as intended, and the outcome is reported as
+advice referred to you. If a second voice is worth the tokens for this case, appoint it:
+`--allow-member claude`.
 
 **`COMMITTEE STATUS: FALLBACK MEMBERSHIP` on every general question**
-You have coding agents but no reasoning models. Set `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
-or `GEMINI_API_KEY` and the right chamber will sit.
+You have coding agents but no reasoning models. Install the `ant` CLI, or set
+`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY`, and the right chamber will sit.
 
-**A member is attached but always unavailable**
-Only CLI members can be in this state — the command is not on your `PATH`. An API member's
-credential decides both questions at once, so it is either attached and available or not
-attached at all; `doctor` shows which. A bad key surfaces later, as an error from the
+**A member is attached but shows as unavailable**
+Rare now: attachment already asks whether this machine can reach the provider, so a CLI that
+is not installed and an API with no credential are simply not attached, and `doctor` says
+which. What remains is a member that dies mid-case — it moves to *unavailable* and the
+session is reported as degraded. A bad key surfaces the same way, as an error from the
 provider during the case.
 
 **`Agent did not return valid JSON`**
@@ -438,13 +590,15 @@ problem
   ↓
 classify the question (or take the stated type)
   ↓
-seat the committee for that question type
+match capability → eligible candidates
+  ↓
+apply appointment policy → the committee, and the witnesses it may summon
   ↓
 opening positions              (parallel, SEALED — no member sees another's first)
   ↓
 framing                        (parallel — what do we actually disagree about?)
   ↓
-evidence                       (parallel — only members that can run things)
+evidence                       (parallel — members and witnesses that can run things)
   ↓
 cross-examination              (parallel — everyone sees the docket and the evidence)
   ↓

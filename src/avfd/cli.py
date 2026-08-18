@@ -1,5 +1,6 @@
 from __future__ import annotations
 import asyncio
+import os
 from enum import StrEnum
 from pathlib import Path
 import typer
@@ -8,6 +9,7 @@ from rich.markup import escape
 from rich.table import Table
 from avfd import __version__
 from avfd.agents import (
+    AntCliAgent,
     ClaudeApiAgent,
     ClaudeCodeAgent,
     CodexAgent,
@@ -15,9 +17,12 @@ from avfd.agents import (
     GeminiCliAgent,
     OpenAIAgent,
 )
+from avfd.agents.cli_common import CommandBacked
+from avfd.appointment import RECUSED, CommitteePolicy
 from avfd.engine import Committee, QuorumError
 from avfd.input import InputError, resolve_problem, summarize
 from avfd.models import (
+    Appointment,
     Chamber,
     CommitteeRoster,
     DisputeStatus,
@@ -27,6 +32,7 @@ from avfd.models import (
 from avfd.notes import NOTE_JSON, NOTE_MARKDOWN, ImplementationNoteError, ratify_implementation_note
 from avfd.question import Classification, classify, stated
 from avfd.storage import case_path
+from avfd.voting import SOLE_MEMBER
 
 app = typer.Typer(help="A Victory for Democracy — adversarial multi-agent deliberation for tangled problems.")
 console = Console()
@@ -48,6 +54,43 @@ class QuestionChoice(StrEnum):
         }.get(self)
 
 
+# The smallest Committee that may sit. One: a question that enfranchises a single
+# attached member is answered by that member, and the record says it was a room of
+# one (see `voting.status_for`). Raise it with --quorum to insist on a larger room.
+MINIMUM_QUORUM = 1
+
+# Members this deployment insists on. Empty by default: a provider that is not
+# installed, or has no credential, is an absent capability rather than a
+# misconfiguration, and AVFD sits with whoever is actually there. An operator who
+# needs a particular member present says so —
+#     AVFD_REQUIRED_MEMBERS=ant,codex
+# — and a case that cannot seat one stops instead of quietly proceeding without it.
+REQUIRED_MEMBERS_ENV = "AVFD_REQUIRED_MEMBERS"
+
+# The standing appointment policy for this deployment.
+#
+#     Capability determines who may serve. Policy determines who does serve.
+#
+# Claude Code is the implementation agent. It is barred from a seat for two reasons
+# that have nothing to do with what it can do: its context is wanted for the work
+# rather than for the argument about the work, and an agent that wrote the code under
+# review is the wrong agent to vote on whether the code is right. Neither reason
+# stops it giving evidence, so it is summoned as a witness and named as an executor —
+# it just does not vote on what it found.
+#
+# Not permanent, and not a property of the agent: `--allow-member claude` seats it for
+# a case where the Prime Minister judges that appropriate.
+CLAUDE_CODE_RESERVED = (
+    "reserved for implementation work, and would be judging code it may have written; "
+    "summoned as a witness rather than seated"
+)
+DEFAULT_POLICY = CommitteePolicy(excluded_members={"claude": CLAUDE_CODE_RESERVED})
+
+
+def required_members() -> list[str]:
+    return [name.strip() for name in os.environ.get(REQUIRED_MEMBERS_ENV, "").split(",") if name.strip()]
+
+
 def all_adapters():
     """Every adapter AVFD knows how to attach, configured or not.
 
@@ -55,6 +98,7 @@ def all_adapters():
     Committee, and the coding agents stand down.
     """
     return [
+        AntCliAgent(),
         ClaudeApiAgent(),
         OpenAIAgent(),
         GeminiApiAgent(),
@@ -69,16 +113,63 @@ def default_agents():
     # rules themselves never name a provider, and nothing here decides who votes:
     # that follows from each agent's capabilities and the question being asked.
     #
-    # An API deliberator with no credential in the environment is not attached at
-    # all, rather than attached and permanently absent: an unconfigured provider is
-    # not a missing member. Set ANTHROPIC_API_KEY, OPENAI_API_KEY, or GEMINI_API_KEY
-    # to seat one.
-    #
-    # The Gemini CLI adapter is complete and tested but left unattached while there
-    # is no subscription; attaching an absent member would report every engineering
-    # session as degraded. Add GeminiCliAgent() to seat it — nothing else changes.
-    attached = [a for a in all_adapters() if not isinstance(a, GeminiCliAgent)]
-    return [a for a in attached if a.configured]
+    # Attachment is what the machine actually has. An API deliberator with no
+    # credential, and a CLI that is not installed, are both simply not attached,
+    # rather than attached and permanently absent: an unconfigured provider is not a
+    # missing member, and no session should be reported as degraded for want of a
+    # provider this deployment never had. Install the CLI, or set ANTHROPIC_API_KEY,
+    # OPENAI_API_KEY, or GEMINI_API_KEY, to seat one.
+    return [a for a in all_adapters() if a.configured]
+
+
+def check_required(roster: CommitteeRoster) -> list[str]:
+    """Required members that are not participating in this case, if any."""
+    return [name for name in required_members() if name not in roster.participating_members]
+
+
+def require(roster: CommitteeRoster) -> None:
+    """Stop the case if a member this deployment insists on is not there.
+
+    Only members the operator named. An absent provider nobody required is a
+    capability this deployment does not have, and the Committee sits without it.
+    """
+    absent = check_required(roster)
+    if absent:
+        console.print(
+            f"[red]Required member(s) not participating: {', '.join(absent)}. "
+            f"Set {REQUIRED_MEMBERS_ENV} to change what this deployment insists on.[/red]"
+        )
+        raise typer.Exit(2)
+
+
+def attachment(adapter) -> str:
+    """Whether an adapter is attached, and — where it is not — what is missing.
+
+    A provider AVFD cannot reach is a capability this deployment does not have. The
+    doctor says which one, so the operator can install a CLI or set a credential
+    rather than reading an absence as a fault.
+    """
+    if adapter.configured:
+        return "yes"
+    missing = "not installed" if isinstance(adapter, CommandBacked) else "no credential"
+    return f"[dim]{missing}[/dim]"
+
+
+def standing(policy: CommitteePolicy, adapter) -> str:
+    """Whether policy lets this agent hold a seat, and what it is instead if not."""
+    if policy.appointed(adapter.name):
+        return "[yellow]appointed[/yellow]"
+    if policy.may_sit(adapter.name):
+        return "eligible"
+    witness = " · witness" if adapter.profile.has_execution_environment else ""
+    return f"[cyan]not appointed{witness}[/cyan]"
+
+
+def policy_for(allow: list[str] | None, recuse: list[str] | None) -> CommitteePolicy:
+    """The standing policy, as the Prime Minister has amended it for this case."""
+    return DEFAULT_POLICY.with_appointments(
+        allow=allow, recuse={name: RECUSED for name in (recuse or [])}
+    )
 
 
 def chamber_of(roster: CommitteeRoster, name: str) -> str:
@@ -98,7 +189,15 @@ def print_roster(console: Console, roster: CommitteeRoster, *, title: str = "Com
         status = "Participating" if participating else "[dim]Unavailable[/dim]"
         table.add_row(f"{mark} {roster.label(name)}", chamber_of(roster, name), status)
     for name, reason in roster.excluded_members.items():
-        table.add_row(f"[dim]· {roster.label(name)}[/dim]", chamber_of(roster, name), f"[dim]Not seated — {reason}[/dim]")
+        # A witness is not simply an absence: it holds a standing in this case, and
+        # the Committee needs to know it is there to be asked.
+        if name in roster.witnesses:
+            status = f"[cyan]Witness[/cyan] [dim](non-voting) — {reason}[/dim]"
+            mark = f"[cyan]◇[/cyan] {roster.label(name)}"
+        else:
+            status = f"[dim]Not seated — {reason}[/dim]"
+            mark = f"[dim]· {roster.label(name)}[/dim]"
+        table.add_row(mark, chamber_of(roster, name), status)
     console.print(table)
 
     if roster.franchise_note:
@@ -108,6 +207,29 @@ def print_roster(console: Console, roster: CommitteeRoster, *, title: str = "Com
         console.print("[yellow]COMMITTEE STATUS: FALLBACK MEMBERSHIP[/yellow]")
     if roster.degraded and roster.has_quorum:
         console.print("[yellow]COMMITTEE STATUS: DEGRADED[/yellow]")
+    if roster.sole_member:
+        console.print("[yellow]COMMITTEE STATUS: SOLE MEMBER[/yellow]")
+        console.print(f"[dim]{SOLE_MEMBER}[/dim]")
+    if roster.appointed_members:
+        console.print(
+            "[yellow]Appointed by the Prime Minister against standing policy: "
+            f"{', '.join(roster.labels(roster.appointed_members))}[/yellow]"
+        )
+    if roster.witnesses:
+        console.print(
+            f"[dim]Witnesses the Committee may summon: "
+            f"{', '.join(roster.labels(roster.witnesses))} — evidence only, no vote.[/dim]"
+        )
+    if roster.executors:
+        nomination = ", ".join(roster.labels(roster.executors))
+        if roster.executor_conflict:
+            console.print(
+                f"[yellow]Suggested executor: {nomination} — also voting on this case. "
+                f"No other agent present can implement it, so this nomination wants "
+                f"your approval.[/yellow]"
+            )
+        else:
+            console.print(f"[dim]Suggested executor: {nomination} — carries the decision out.[/dim]")
     console.print(f"Attendance: {roster.attendance}")
     if roster.question_type is QuestionType.MIXED:
         seats = ", ".join(f"{c}: {len(roster.chamber_members(c))}" for c in (Chamber.GENERAL, Chamber.ENGINEERING))
@@ -211,6 +333,8 @@ def print_outcome(console: Console, report) -> None:
             "[yellow]Fallback membership — the preferred Committee for this kind of "
             "question could not be formed.[/yellow]"
         )
+    if roster and roster.sole_member:
+        console.print(f"[yellow]{SOLE_MEMBER}[/yellow]")
 
     tally = report.tally
     if tally and tally.majority_members and tally.dissenting_members:
@@ -252,6 +376,14 @@ def doctor(
         QuestionChoice.AUTO, "--question-type", "-q",
         help="Show the Committee that would sit on this kind of question.",
     ),
+    quorum: int = typer.Option(
+        MINIMUM_QUORUM, "--quorum", min=1,
+        help="Smallest Committee that may sit. Raise it to insist on a larger room.",
+    ),
+    allow_member: list[str] = typer.Option(
+        None, "--allow-member",
+        help="Appoint an agent standing policy would not seat. Repeatable.",
+    ),
 ):
     """Check who is attached, what each member can do, and which questions it may vote on."""
     console.print(f"[bold]A Victory for Democracy v{__version__}[/bold]")
@@ -261,19 +393,34 @@ def doctor(
     capabilities.add_column("Chamber")
     capabilities.add_column("Capabilities")
     capabilities.add_column("Attached")
+    capabilities.add_column("Standing")
+    policy = policy_for(allow_member, None)
     for adapter in all_adapters():
         capabilities.add_row(
             adapter.label,
             str(adapter.chamber),
             ", ".join(str(c) for c in adapter.profile.capabilities),
-            "yes" if adapter.configured else "[dim]not configured[/dim]",
+            attachment(adapter),
+            standing(policy, adapter),
         )
     console.print(capabilities)
+    console.print(
+        "[dim]Capability determines who may serve. Policy determines who does serve.[/dim]"
+    )
 
-    committee = Committee(default_agents(), min_quorum=2)
+    if required_members():
+        console.print(
+            f"[dim]Required members ({REQUIRED_MEMBERS_ENV}): "
+            f"{', '.join(required_members())}[/dim]"
+        )
+
+    committee = Committee(default_agents(), min_quorum=quorum, policy=policy)
     for question_type in ([question.question_type] if question.question_type else list(QuestionType)):
         roster = asyncio.run(committee.survey(question_type))
         print_roster(console, roster, title="Committee roster")
+        for name in check_required(roster):
+            # Named as a shortfall, not as an error: doctor reports, it does not refuse.
+            console.print(f"[yellow]Required member not participating: {name}[/yellow]")
 
 
 @app.command()
@@ -286,6 +433,18 @@ def consider(
         help="Which committee hears the question. 'auto' reads it from the problem statement.",
     ),
     max_rounds: int = typer.Option(3, min=1, max=10, help="Hard deliberation limit."),
+    quorum: int = typer.Option(
+        MINIMUM_QUORUM, "--quorum", min=1,
+        help="Smallest Committee that may sit. Raise it to insist on a larger room.",
+    ),
+    allow_member: list[str] = typer.Option(
+        None, "--allow-member",
+        help="Appoint an agent standing policy would not seat, for this case. Repeatable.",
+    ),
+    recuse: list[str] = typer.Option(
+        None, "--recuse",
+        help="Withdraw a member's seat for this case — it may still give evidence. Repeatable.",
+    ),
     root: Path = typer.Option(Path.cwd(), help="Directory in which .avfd case records are stored."),
 ):
     """Convene the Committee and submit a recommendation.
@@ -295,9 +454,21 @@ def consider(
     heard by the members that can run it; a question containing both sits before a
     joint Committee.
 
+    Whoever is actually attached sits. A question that enfranchises one member is
+    heard by that member and reported as a room of one; no member is seated merely
+    to make the Committee a more comfortable size.
+
+    Capability is not entitlement. An agent standing policy does not appoint holds no
+    seat however capable it is, and is offered to the Committee as a witness instead:
+    it answers the disputed questions with artifacts and takes no part in the vote.
+    Seat one for this case with --allow-member, or withdraw a seat with --recuse.
+
     With no problem given on an interactive terminal, a composer window opens.
     """
-    committee = Committee(default_agents(), max_rounds=max_rounds, min_quorum=2, root=root)
+    committee = Committee(
+        default_agents(), max_rounds=max_rounds, min_quorum=quorum, root=root,
+        policy=policy_for(allow_member, recuse),
+    )
 
     # Survey before composing: a member being absent should be known before you
     # spend effort writing the problem, not after. With --question-type auto the
@@ -314,6 +485,12 @@ def consider(
             f"{len(roster.participating_members)}/{roster.minimum_quorum} participating[/red]"
         )
         raise typer.Exit(2)
+    if question is not QuestionChoice.AUTO:
+        # This roster is final, so a required member's absence can be reported before
+        # any effort is spent writing the problem. Under `auto` it cannot: the
+        # provisional committee may not be the one that sits, and a member this
+        # question does not enfranchise is not a member who failed to turn up.
+        require(roster)
 
     def compose(initial: str) -> str | None:
         # Imported lazily so no command pays for the composer unless it is used.
@@ -352,6 +529,9 @@ def consider(
                 f"{len(roster.participating_members)}/{roster.minimum_quorum} participating[/red]"
             )
             raise typer.Exit(2)
+
+    # Whatever room finally sits must hold whoever this deployment insists on.
+    require(roster)
 
     async def run():
         try:

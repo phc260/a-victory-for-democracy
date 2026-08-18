@@ -176,6 +176,11 @@ async def ratify_implementation_note(
             avfd_version=__version__,
             generated_at=utc_now_iso(),
             question_type=report.question_type,
+            # The note is handed to a human, who hands the work to an executor. AVFD
+            # names one from the case's own witnesses and applies nothing itself.
+            executors=list(roster.executors),
+            witnesses=list(roster.witnesses),
+            executor_conflict=roster.executor_conflict,
         ),
     )
 
@@ -214,11 +219,23 @@ def render_markdown(record: ImplementationNoteRecord) -> str:
     """Render a note from its canonical record. Pure: same record, same bytes."""
     note = record.note
     p = note.provenance
+    # Who gave evidence and who might carry the note out are recorded where present,
+    # and simply absent from older notes rather than rendered empty.
+    caveat = (
+        " — also a voting member of this case; the Prime Minister should approve before "
+        "it implements a recommendation it voted for"
+        if p.executor_conflict else ""
+    )
+    appointments = "".join([
+        f"**Evidence from (non-voting):** {', '.join(p.witnesses)}  \n" if p.witnesses else "",
+        f"**Suggested executor:** {', '.join(p.executors)}{caveat}  \n" if p.executors else "",
+    ])
     parts = [
         f"# Implementation Note — case {record.case_id}\n",
         f"**Outcome:** {record.outcome}  \n"
         f"**Drafted by:** {p.drafted_by}  \n"
         f"**Reviewed by:** {', '.join(p.participating_agents)}  \n"
+        f"{appointments}"
         f"**Source status:** {p.source_status}  \n"
         f"**Question type:** {p.question_type}  \n"
         f"**Generated:** {p.generated_at} (AVFD v{p.avfd_version})\n",
@@ -235,6 +252,8 @@ def render_markdown(record: ImplementationNoteRecord) -> str:
             for r in record.reviews
         ) + "\n",
         "---\n\nThis note is advisory. It records what the Committee agreed; it does not\n"
-        "authorize AVFD to modify any repository. The Committee advises. The Prime Minister decides.\n",
+        "authorize AVFD to modify any repository. An executor named above is a suggestion\n"
+        "to the reader about who should do the work, not an instruction AVFD will carry out.\n"
+        "The Committee advises. The Prime Minister decides.\n",
     ]
     return "\n".join(parts)

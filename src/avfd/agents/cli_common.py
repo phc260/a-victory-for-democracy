@@ -3,8 +3,33 @@ import asyncio, json, shutil
 from typing import Any
 
 
+def have_command(command: str) -> bool:
+    return bool(command) and shutil.which(command) is not None
+
+
 async def command_exists(command: str) -> bool:
-    return shutil.which(command) is not None
+    return have_command(command)
+
+
+class CommandBacked:
+    """An adapter whose member is reached by running a local command.
+
+    Attachment follows the command being installed. A CLI that is not on PATH is an
+    absent capability, not a misconfiguration and not an empty seat: AVFD does not
+    attach it, so no session is reported as degraded for want of a tool the operator
+    never had. Installing it is the whole of the configuration.
+    """
+
+    # The executable this adapter drives. Set by the adapter, or by the operator via
+    # the adapter's environment variable where a local shim stands in for it.
+    command: str = ""
+
+    @property
+    def configured(self) -> bool:
+        return have_command(self.command)
+
+    async def available(self) -> bool:
+        return have_command(self.command)
 
 
 async def run_command(argv: list[str], timeout: int = 600) -> tuple[str, str]:

@@ -2,6 +2,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from avfd.agents.base import Agent
+from avfd.appointment import NO_POLICY, CommitteePolicy
 from avfd.claims import (
     committee_confidence,
     index_claims,
@@ -14,6 +15,8 @@ from avfd.disputes import Docket
 from avfd.franchise import select
 from avfd.models import (
     AgentProfile,
+    Appointment,
+    Capability,
     CommitteeContext,
     CommitteeRole,
     CommitteeRoster,
@@ -42,6 +45,14 @@ class Committee:
     is decided per case by the question type (see `avfd.franchise`); how their final
     recommendations are counted is decided by the `DecisionRule` in force. Neither
     the count nor the threshold is hardcoded here.
+
+    N includes one. A Committee that can seat only a single member still sits, and
+    the record says plainly that it was a room of one — the alternative, seating a
+    member the question does not enfranchise to make up the numbers, would answer
+    the question in the wrong room to avoid admitting the first fact.
+
+    Capability decides who may serve; `policy` decides who does. An agent the policy
+    bars still gives evidence, as a witness, and still never votes.
     """
 
     def __init__(
@@ -49,12 +60,20 @@ class Committee:
         agents: list[Agent],
         *,
         max_rounds: int = 3,
-        min_quorum: int = 2,
+        # One. A question that enfranchises a single attached member is a legitimate
+        # question, and the protocol answers it rather than refusing to sit: what a
+        # room of one may conclude is settled in `voting.status_for`, not by a
+        # threshold here. Raise it to insist on a larger room.
+        min_quorum: int = 1,
         root: Path | None = None,
         decision_rule: DecisionRule | None = None,
+        policy: CommitteePolicy | None = None,
     ):
         self.agents = agents
-        self.max_rounds = max_rounds
+        self.policy = policy or NO_POLICY
+        # A policy may hold the Committee to fewer rounds than the caller asked for.
+        # It is a ceiling, never a floor: policy can spend less, never more.
+        self.max_rounds = min(max_rounds, self.policy.max_rounds or max_rounds)
         self.min_quorum = min_quorum
         self.root = root or Path.cwd()
         self.decision_rule = decision_rule or DEFAULT_RULE
@@ -79,7 +98,8 @@ class Committee:
         available = {a.name for a, ok in zip(self.agents, checks) if ok is True}
 
         selection = select(
-            self.profiles, question_type, available=available, quorum=self.min_quorum
+            self.profiles, question_type,
+            available=available, quorum=self.min_quorum, policy=self.policy,
         )
         seated = selection.seated
         return CommitteeRoster(
@@ -95,12 +115,32 @@ class Committee:
             member_capabilities={a.name: list(a.profile.capabilities) for a in self.agents},
             franchise_note=selection.note,
             franchise_fallback=selection.fallback,
+            # An absent witness is not an empty seat, so only those actually here are
+            # recorded: nothing is owed to the Committee by an agent with no vote.
+            witnesses=[n for n in selection.witnesses if n in available],
+            appointed_members=list(selection.appointed),
+            # Independent of both seat and witness box: an agent that neither sat nor
+            # testified may still be the right one to do the work afterwards.
+            executor_candidates=[
+                a.name for a in self.agents
+                if a.name in available and a.profile.has(Capability.PATCH_AUTHORING)
+            ],
         )
 
     def seat(self, roster: CommitteeRoster) -> list[Agent]:
         """The agent objects for the members participating in this case, in roster order."""
         by_name = {a.name: a for a in self.agents}
         return [by_name[name] for name in roster.participating_members if name in by_name]
+
+    def summon(self, roster: CommitteeRoster) -> list[Agent]:
+        """The agent objects for the witnesses this Committee may call.
+
+        Kept apart from `seat` throughout: witnesses are never passed to a
+        deliberation phase, never counted towards quorum, and never appear in the
+        tally. They are asked what is true and nothing else.
+        """
+        by_name = {a.name: a for a in self.agents}
+        return [by_name[name] for name in roster.witnesses if name in by_name]
 
     async def _run_phase(self, agents: list[Agent], calls, roster: CommitteeRoster):
         """Run one phase across the seated members, tolerating individual failures.
@@ -139,6 +179,7 @@ class Committee:
         roster: CommitteeRoster,
         *,
         role: CommitteeRole = CommitteeRole.VOTING_MEMBER,
+        appointment: Appointment = Appointment.MEMBER,
         round_no: int = 0,
         evidence: list[Evidence] | None = None,
         disputes: list[DisputedQuestion] | None = None,
@@ -147,6 +188,7 @@ class Committee:
         return CommitteeContext(
             case_id=case_id,
             identity=agent.name,
+            appointment=appointment,
             role=role,
             roster=roster,
             profile=agent.profile,
@@ -185,6 +227,7 @@ class Committee:
     async def _gather_evidence(
         self,
         agents: list[Agent],
+        summoned: list[Agent],
         case_id: str,
         roster: CommitteeRoster,
         problem: str,
@@ -193,18 +236,29 @@ class Committee:
         docket: Docket,
         round_no: int,
     ) -> list[Evidence]:
-        """Ask the members holding an execution environment what is actually true.
+        """Ask everyone holding an execution environment what is actually true.
+
+        Two kinds of agent answer, on identical terms and to identical scrutiny: the
+        seated members that can run something, and the witnesses the Committee has
+        summoned but not seated. The evidence is stamped and weighed the same way
+        either way. What differs is afterwards — a witness does not vote on what its
+        own artifacts established, which is the whole reason it can be asked about an
+        implementation it wrote.
 
         Unlike a deliberation phase, a failure here does not cost a seat. A member
         whose investigation errors has produced no evidence, which is a normal
-        outcome — not grounds to remove it from the Committee it was elected to.
+        outcome — not grounds to remove it from the Committee it was elected to. A
+        witness that fails simply gave no evidence; it had nothing to lose.
 
         Identity, attribution, and round are stamped here, never taken from the reply.
         An artifact may only be fastened to a claim or a question that exists.
         """
-        witnesses = [a for a in agents if a.profile.has_execution_environment]
-        if not witnesses:
+        investigating = [
+            (a, Appointment.MEMBER) for a in agents if a.profile.has_execution_environment
+        ] + [(a, Appointment.WITNESS) for a in summoned if a.profile.has_execution_environment]
+        if not investigating:
             return []
+        witnesses = [a for a, _ in investigating]
         known_claims = set(index_claims(positions))
         known_questions = set(docket.ids)
         results = await asyncio.gather(
@@ -212,13 +266,14 @@ class Committee:
                 a.investigate(
                     self.context_for(
                         a, case_id, roster,
-                        role=CommitteeRole.EVIDENCE_WITNESS, round_no=round_no,
+                        role=CommitteeRole.EVIDENCE_WITNESS, appointment=appointment,
+                        round_no=round_no,
                         evidence=record, disputes=docket.questions,
                     ),
                     problem,
                     positions,
                 )
-                for a in witnesses
+                for a, appointment in investigating
             ),
             return_exceptions=True,
         )
@@ -256,6 +311,9 @@ class Committee:
                 f"Committee quorum not met: {len(roster.participating_members)}/{roster.minimum_quorum} available"
             )
         agents = self.seat(roster)
+        # Summoned, not seated. The Committee may put its docket to the Civil
+        # Service; the Civil Service does not thereby acquire a seat at the table.
+        summoned = self.summon(roster)
 
         case_id = make_case_id()
         store = CaseStore(self.root, case_id)
@@ -264,9 +322,11 @@ class Committee:
             "problem": problem,
             "question_type": str(roster.question_type),
             "agents": [a.name for a in agents],
+            "witnesses": [a.name for a in summoned],
             "committee": roster.model_dump(mode="json"),
             "max_rounds": self.max_rounds,
             "decision_rule": self.decision_rule.name,
+            "policy": self.policy.summary(),
         })
 
         record: list[Evidence] = []
@@ -319,7 +379,7 @@ class Committee:
 
             # --- 2. what would answer it? ------------------------------------
             new_evidence = await self._gather_evidence(
-                agents, case_id, roster, problem, positions, record, docket, round_no
+                agents, summoned, case_id, roster, problem, positions, record, docket, round_no
             )
             record.extend(new_evidence)
             docket.note_evidence(new_evidence)

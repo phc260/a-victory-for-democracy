@@ -18,6 +18,13 @@ So the constitutional rule is:
 > Agents may vote on questions for which their execution environment provides relevant
 > evidence; execution capability itself does not confer superior voting weight.
 
+And its companion, which stops that rule from becoming an automatic right to a seat:
+
+> **Capability determines who may serve. Policy determines who does serve.**
+
+Being fit to answer a question is not the same as being appointed to vote on it. See
+[Capability is not entitlement](#capability-is-not-entitlement).
+
 ## Capabilities, not ranks
 
 Every attached agent declares capabilities. An agent holding any of `repository-access`,
@@ -67,13 +74,17 @@ for:
 | | meaning |
 | --- | --- |
 | **Attached** | configured and offered to the Committee |
-| **Voting member** | enfranchised for *this question type* |
+| **Voting member** | enfranchised for *this question type*, and appointed to sit |
 | **Participating** | enfranchised and available for this case |
 | **Unavailable** | enfranchised but absent — still a member |
 
 A member the question does not enfranchise is *not* an empty seat and does not degrade the
 session; it is listed as not seated, with the reason. A member that *is* enfranchised and
 absent is an empty seat, and says so.
+
+**Witness** is a fifth thing and deliberately not one of these states: a standing without a
+vote, outside the quorum arithmetic, whose absence is nobody's empty seat. See
+[Three standings, one agent](#three-standings-one-agent).
 
 ### When the right room cannot sit
 
@@ -90,6 +101,152 @@ Record this limitation in your position rather than answering past it.
 
 If there is no other chamber to widen to, that is a lost quorum, reported as one. A
 committee too small to deliberate is never disguised by seating the wrong members.
+
+### A committee of one
+
+N includes one. A question may enfranchise exactly one of the members a deployment has —
+a single reasoning model on a question of judgement, with the coding agents standing down —
+and that is a legitimate committee, not a deficient one. AVFD sits, and does two things it
+would not do for a larger room.
+
+It says so, in the terminal, on the outcome page, and in the context handed to the member:
+
+```text
+COMMITTEE STATUS: SOLE MEMBER
+One member is not a Committee. A single participant's recommendation is advice,
+not an agreement, and the matter goes to the Prime Minister for decision.
+```
+
+And it refuses to report the result as agreement. Every decision rule in `voting.py` holds
+that one member carries the room — arithmetically true, institutionally false, since there
+was nobody to disagree. `status_for` checks for a room of one before it checks anything
+else and returns `REFERRED_TO_PRIME_MINISTER`: the advice stands, in full, and the decision
+goes where it was always going to go. A case decided by one member is therefore also
+ineligible for an Implementation Note, which requires unanimity.
+
+What AVFD does *not* do is manufacture a second member. Seating an agent the question does
+not enfranchise, to avoid admitting that only one turned up, answers the question in the
+wrong room to conceal the first fact.
+
+### Absence is not misconfiguration
+
+An adapter is attached when this machine can actually reach it: the command is installed,
+or the credential is present. A provider that fails either test is not attached at all —
+it is a capability this deployment does not have. Nothing fails at startup, no committee
+selection breaks, and no session is degraded for want of a member the operator never had.
+`doctor` reports which is missing, `not installed` or `no credential`, so the fix is
+visible without the absence being treated as a fault.
+
+The one exception is stated by the operator, not inferred: `AVFD_REQUIRED_MEMBERS` names
+members this deployment insists on, and a case that cannot seat one stops.
+
+Membership is a function of capability, never of transport. A member reached by a local
+command and one reached by an API sit in the same chamber if they hold the same
+capabilities: what puts an agent in the engineering chamber is a repository and a shell,
+not the fact that it is a CLI.
+
+### Capability is not entitlement
+
+> **Capability determines who may serve. Policy determines who does serve.**
+
+Everything above answers a question about fitness: whose capabilities make them relevant to
+this kind of question. That is necessary for a seat and not sufficient for one. Selection
+therefore runs in two stages, and `franchise.select` performs them in this order:
+
+```text
+question → capability matching → eligible candidates
+         → appointment policy  → the actual Committee
+```
+
+`appointment.py` holds the second stage and reads no capability at all. A `CommitteePolicy`
+carries the members it does not appoint — each with the reason, so the record says *why*
+rather than showing a bare absence — the Prime Minister's explicit appointments, which
+override it, and the resource terms a Treasury would need.
+
+The policy is applied **before** the chamber logic and is not negotiable by anything below
+it. A barred agent is not a candidate for its own chamber, for the other chamber, or for a
+fallback committee: if a shortfall could overturn the policy, the policy would mean nothing
+precisely when it mattered. A committee left short by appointment is reported short.
+
+Two reasons an agent may be capable and unseated recur, and neither is about competence:
+
+- **Fiscal.** A coding agent's context is a real resource. Spending it arguing about the
+  work is spending it instead of doing the work.
+- **Institutional.** An agent that wrote or changed the implementation under review should
+  not be one of the votes on whether that implementation is right. `--recuse` withdraws a
+  seat for a single case on exactly this ground, and the reason goes into the record.
+
+Neither is a property of the agent, and neither is permanent: `--allow-member` seats it.
+
+### Three standings, one agent
+
+An agent may hold several. What it is *for this case* is what decides what it may do in it.
+
+| Standing | Powers | Vote |
+| --- | --- | --- |
+| **Committee Member** | sealed opening, framing, challenge, revision, one vote in the tally | yes |
+| **Witness** | inspect the repository, reproduce, run tests, benchmark, produce a diff, explain code it wrote | no |
+| **Executor** | carry the decision out afterwards | no |
+
+`Appointment` records the standing for a case; `CommitteeRole` remains the hat worn for one
+invocation. The two are deliberately separate: a member gathering evidence and a witness
+gathering evidence are handed the same role and do the same work, and only one of them then
+votes on what it found.
+
+Witnesses are summoned through the docket. A member that wants something run raises it as a
+disputed question; every witness sees the docket each round and answers with artifacts. The
+evidence is stamped, attributed, and weighed exactly as a member's is — `_gather_evidence`
+takes members and witnesses together and treats them identically. What a witness never does
+is appear in `participating_members`, in the quorum arithmetic, or in the tally. An absent
+witness is not an empty seat, because nothing was owed.
+
+An **executor** is named and never invoked. AVFD writes to no repository, so the executor
+appointment resolves to a line in the Implementation Note telling a human who should do the
+work.
+
+Its pool is every agent present that can author a patch — one that sat, one that testified,
+or one that did neither. Witness and executor are separate appointments and neither implies
+the other: an agent does not have to give evidence to be fit to implement, and giving
+evidence does not make it fit either.
+
+```text
+executor-capable agents present
+        ↓
+prefer those that did not vote on this recommendation
+        ↓
+suggested executor
+```
+
+The preference is one-directional. A member should not implement its own recommendation
+while an alternative exists, but Committee service is not a disqualification: where every
+capable agent also voted, `executors` still names them and `executor_conflict` is set
+against the nomination, which the terminal and the note both report as wanting the Prime
+Minister's approval. Dropping the nomination silently and making it silently are equally
+dishonest, and the record does neither.
+
+    The Committee may summon the Civil Service. The Civil Service does not thereby
+    acquire a seat at the table.
+
+### Room for a Treasury
+
+`CommitteePolicy` carries `max_rounds` and `token_budget` alongside its membership terms, so
+resource policy has an existing home rather than needing a new one. `max_rounds` is enforced
+as a ceiling — policy may spend fewer rounds than the caller asked for, never more.
+`token_budget` is **recorded in the case file and not enforced**, and the record says so in
+as many words (`token_budget_enforced: false`). A limit that is not applied must never be
+reported as one that held.
+
+### Assistance that is not membership
+
+A vote is not the only way to take part — that is what the witness standing is for, and
+`CommitteeRole` distinguishes the hats a member may wear for one invocation besides. What
+none of that amounts to is a procedural clerk: nothing in the protocol requires one, and
+none is implemented.
+
+Help that reaches a case through a human — a second opinion sought outside the machinery,
+a transcript read elsewhere — is exactly that: outside. It is not a member, it does not
+appear on a roster, and the record does not claim it deliberated. A participant AVFD cannot
+invoke is a participant AVFD does not model.
 
 ### Classifying the question
 
@@ -167,15 +324,16 @@ member cannot close a question the others are still arguing.
 
 ### 3. Evidence, fastened to what it bears on
 
-Members with an execution environment are then asked to answer the docket — and what they
-produce re-enters the deliberation everyone else is having:
+Everyone with an execution environment is then asked to answer the docket — the seated
+members that can run something, and the witnesses the Committee has summoned — and what
+they produce re-enters the deliberation everyone else is having:
 
 ```text
 opening positions (sealed)
   ↓
 framing            ← what do we actually disagree about?
   ↓
-evidence           ← engineering chamber answers the docket
+evidence           ← engineering chamber and summoned witnesses answer the docket
   ↓
 cross-examination  ← docket and evidence record in front of every member
   ↓
@@ -199,11 +357,14 @@ checked too: an artifact fastened to a claim or question that was never made has
 reference dropped, since a dangling citation reads as corroboration of something nobody
 said.
 
-Four rules make this evidence rather than assertion:
+Five rules make this evidence rather than assertion:
 
 - **A member without an execution environment is never asked**, and produces nothing if it
   is. It is told explicitly not to report test results or file contents as though it had
   observed them.
+- **A witness is asked on exactly the same terms**, and its artifacts are stamped, attached,
+  and weighed like anyone else's. What it does not get is a vote on what it found — which is
+  what makes it safe to ask an agent about an implementation it wrote.
 - **A failed investigation costs no seat.** Producing no evidence is a normal outcome;
   losing a vote over a dead sandbox is not. A failure in a *deliberation* phase still drops
   the member.
@@ -261,8 +422,9 @@ Committee(agents, decision_rule=Supermajority(2 / 3))
 ```
 
 The protocol is N-agent throughout. Nothing assumes three members, an odd number, or a
-simple majority. `INSUFFICIENT_EVIDENCE` and `REFERRED_TO_PRIME_MINISTER` remain the
-members' own judgement to declare.
+simple majority — and nothing assumes two. `INSUFFICIENT_EVIDENCE` and
+`REFERRED_TO_PRIME_MINISTER` remain the members' own judgement to declare, save that a room
+of one is referred upward whatever it declares (see [A committee of one](#a-committee-of-one)).
 
 A dissent is kept in full — the dissenting member's recommendation and its unresolved
 objections are reported alongside the majority. No member is asked to abandon its position
@@ -286,9 +448,9 @@ probability that the recommendation is correct and is never presented as one.
 
 ## What each member is told
 
-Every member is told, on every invocation, what kind of question this is, why this
-Committee was convened, who else is on it, what it may itself do, and that its capabilities
-buy it no extra authority:
+Every agent is told, on every invocation, what kind of question this is, why this Committee
+was convened, who else is on it, what it is *appointed as*, what it may itself do, and that
+its capabilities buy it no extra authority:
 
 ```text
 Question type:
@@ -303,13 +465,25 @@ Your capabilities:
 - test-execution
 ...
 
+Witnesses the Committee may summon (non-voting):
+- Claude Code
+
+Your appointment for this case:
+- Committee Member
+
+You are one voting member of this Committee.
+The other voting members are independent peers.
+
 Every seated member carries one vote.
 Capability decides which questions you may sit on. It never decides how much
 your vote weighs, and the ability to modify code confers no additional authority.
 ```
 
 The roster is built once per case by the engine and rendered through a single function, so
-every adapter receives the same authoritative membership rather than assembling its own.
+every adapter receives the same authoritative membership rather than assembling its own. A
+degraded session, a fallback committee, and a room of one each add a banner to that block,
+so the limitation is in front of the member writing under it — and the room-of-one
+instruction is addressed only to whoever holds the seat.
 
 What each phase may see:
 
@@ -318,8 +492,10 @@ What each phase may see:
   it, so independence is a stated expectation on top of a structural guarantee.
 - **Framing** — every opening position, and the docket so far. Explicitly *not* an
   invitation to argue yet.
-- **Evidence** — the docket, every position on the table, and the record so far. Asked only
-  of members with an execution environment.
+- **Evidence** — the docket, every position on the table, and the record so far. Asked of
+  members and witnesses with an execution environment. A witness is told in as many words
+  that it holds no vote, that it will not be asked for a recommendation, and that explaining
+  its own work is the job while defending it is not.
 - **Challenge** — every other participating member's position, attributed by name, plus the
   docket and the evidence record, with the instruction to challenge reasoning and evidence,
   not membership or authority.
@@ -342,18 +518,25 @@ new adapter joins by being configured, not by editing the protocol.
   "voting_members": ["claude-api", "gpt", "claude", "codex"],
   "participating_members": ["claude-api", "gpt", "claude", "codex"],
   "unavailable_members": [],
-  "excluded_members": {},
+  "excluded_members": {"claude": "reserved for implementation work..."},
+  "witnesses": ["claude"],
+  "appointed_members": [],
   "member_chambers": {"gpt": "General deliberation", "codex": "Engineering"},
-  "minimum_quorum": 2,
+  "minimum_quorum": 1,
   "attendance": "4/4",
   "degraded": false,
+  "sole_member": false,
+  "executor_candidates": ["claude", "codex"],
+  "executors": ["claude"],
+  "executor_conflict": false,
   "joint": true
 }
 ```
 
-`attendance`, `degraded`, `joint`, and `chambers_represented` are derived from the
-membership lists rather than stored independently, so a record can never claim an
-attendance its own roster contradicts.
+`attendance`, `degraded`, `sole_member`, `executors`, `executor_conflict`, `joint`, and
+`chambers_represented` are derived from the membership lists rather than stored independently, so a record can
+never claim an attendance its own roster contradicts. The case file also records the policy
+that produced the roster, so a committee can be read back against the terms it sat under.
 
 ## Constitutional principles
 
@@ -369,9 +552,13 @@ attendance its own roster contradicts.
    Quorum is configurable, and losing an optional member does not crash deliberation as
    long as quorum holds.
 4. **Capability confers relevance, not authority.** Every seated member carries one vote.
-5. **Opinions are formed before they are compared.** No member may see another's opening
+5. **No agent has an automatic right to a seat merely because it is capable of serving.**
+   Appointment is policy, applied after capability and overridable only by the Prime
+   Minister — never by a shortfall. An agent not appointed may still be summoned as a
+   witness, and gives evidence without acquiring a vote.
+6. **Opinions are formed before they are compared.** No member may see another's opening
    position before committing its own, and the openings are kept.
-6. **The Committee says what it did not settle.** A disputed question that no evidence
+7. **The Committee says what it did not settle.** A disputed question that no evidence
    answered and no member closed is reported as unresolved, by name.
 
 ## Module map
@@ -379,6 +566,7 @@ attendance its own roster contradicts.
 | Module | Responsibility |
 | --- | --- |
 | `franchise.py` | who is enfranchised for a question type |
+| `appointment.py` | who is permitted to sit, and what an agent is for one case |
 | `voting.py` | decision rules, tallying, dissent |
 | `question.py` | reading a question type from a problem statement |
 | `sealing.py` | the ballot box for opening positions |

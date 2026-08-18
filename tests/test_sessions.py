@@ -1,14 +1,16 @@
 """Committee sessions: full, degraded, and divided.
 
-The seated Committee is currently Claude Code and Codex. Gemini is implemented and
-tested here as a third member because the engine must handle a third seat correctly
-the moment it is added — majority-with-dissent needs three to mean anything.
+Who is seated depends on what this machine can reach, so the attachment tests say so
+explicitly rather than reading the developer's PATH. Gemini is implemented and tested
+here as a third member because the engine must handle a third seat correctly the
+moment it is added — majority-with-dissent needs three to mean anything.
 """
 import json
 
 import pytest
 
 from avfd.agents import ClaudeCodeAgent, CodexAgent, GeminiApiAgent, GeminiCliAgent
+from avfd.agents import cli_common
 from avfd.agents.prompting import challenge_prompt, committee_context_block, proposal_prompt, revision_prompt
 from avfd.cli import default_agents
 from avfd.engine import Committee, QuorumError
@@ -49,22 +51,58 @@ def no_credentials(monkeypatch):
         monkeypatch.delenv(key, raising=False)
 
 
-def test_with_no_credentials_only_the_coding_agents_are_attached(no_credentials):
-    """An unconfigured provider is not a missing member — it is simply not attached."""
+@pytest.fixture
+def installed(monkeypatch):
+    """Control which CLIs this machine is taken to have, so attachment is testable."""
+    def install(*commands):
+        monkeypatch.setattr(cli_common, "have_command", lambda command: command in commands)
+    return install
+
+
+def test_a_provider_this_machine_lacks_is_not_attached(no_credentials, installed):
+    """An unconfigured provider is not a missing member — it is simply not attached.
+
+    Both ways of lacking one are the same fact: no credential, and no command on
+    PATH, are absent capabilities rather than configuration errors. Nothing is
+    reported as an empty seat for want of a provider this deployment never had.
+    """
+    installed("claude", "codex")
     agents = default_agents()
+
     assert [a.name for a in agents] == ["claude", "codex"]
     assert [a.label for a in agents] == ["Claude Code", "Codex"]
     assert all(a.chamber is Chamber.ENGINEERING for a in agents)
 
 
-def test_a_credential_attaches_a_general_purpose_deliberator(monkeypatch, no_credentials):
+def test_a_credential_attaches_a_general_purpose_deliberator(monkeypatch, no_credentials, installed):
     """Seating a reasoning model is setting a key, not editing the protocol."""
+    installed("claude", "codex")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     attached = {a.name: a for a in default_agents()}
 
     assert "gpt" in attached
     assert attached["gpt"].chamber is Chamber.GENERAL
     assert not attached["gpt"].profile.has_execution_environment, "no repository, no shell"
+
+
+def test_a_cli_deliberator_attaches_on_being_installed(no_credentials, installed):
+    """The deployment with a CLI entitlement and no API billing still has a chamber.
+
+    A general-purpose member is one with no execution environment. How it is reached
+    — an API call or a local command — decides nothing about which chamber it sits in.
+    """
+    installed("ant", "claude", "codex")
+    attached = {a.name: a for a in default_agents()}
+
+    assert "ant" in attached, "no credential is required to attach a CLI member"
+    assert attached["ant"].chamber is Chamber.GENERAL
+    assert not attached["ant"].profile.has_execution_environment, "no repository, no shell"
+
+
+def test_an_uninstalled_cli_is_absent_rather_than_misconfigured(no_credentials, installed):
+    """Nothing fails merely because a provider is not installed."""
+    installed("codex")
+    assert [a.name for a in default_agents()] == ["codex"]
 
 
 def test_the_coding_agents_carry_an_execution_environment():
@@ -88,12 +126,17 @@ def test_a_two_member_session_is_full_not_degraded():
     assert "FULL" in render_page("/?t=x", "", roster)
 
 
-def test_the_gemini_cli_is_ready_to_attach_without_further_change():
-    """Attaching the Gemini CLI later is adding it to default_agents(), nothing more."""
+def test_the_gemini_cli_is_ready_to_attach_without_further_change(no_credentials, installed):
+    """Attaching the Gemini CLI later is installing it, nothing more."""
     gemini = GeminiCliAgent()
     assert gemini.name == "gemini-cli" and gemini.label == "Gemini CLI"
     assert gemini.chamber is Chamber.ENGINEERING
+
+    installed("claude", "codex")
     assert gemini.name not in {a.name for a in default_agents()}
+
+    installed("claude", "codex", "gemini")
+    assert gemini.name in {a.name for a in default_agents()}
 
 
 def test_the_gemini_cli_and_the_gemini_api_sit_in_different_chambers():

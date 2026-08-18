@@ -3,13 +3,15 @@
 Kept apart from the engine so the arithmetic of majority and dissent can be read,
 and tested, without running a deliberation.
 
-Two properties are structural rather than configurable:
+Three properties are structural rather than configurable:
 
 - **One member, one vote.** A member that can run the test suite does not thereby
   out-vote one that cannot. Its execution environment decides which questions it may
   sit on, never how much its vote weighs.
 - **Dissent survives.** A group that does not carry the room under the decision rule
   in force is recorded holding its own view, not folded into a tidier majority.
+- **One member is not a Committee.** A sole participant's recommendation is advice.
+  It is never reported as unanimity, whatever the arithmetic says.
 
 The threshold itself *is* configurable: `StrictMajority` is the default, but the
 protocol takes any `DecisionRule`, so nothing here assumes simple majority voting.
@@ -72,6 +74,22 @@ class Unanimity(DecisionRule):
 
 DEFAULT_RULE = StrictMajority()
 
+# Said once, so the terminal, the case record, and the prompt handed to the member
+# all give the same account of a room of one.
+SOLE_MEMBER = (
+    "One member is not a Committee. A single participant's recommendation is advice, "
+    "not an agreement, and the matter goes to the Prime Minister for decision."
+)
+
+
+def sole_member(tally: VoteTally) -> bool:
+    """Did exactly one member vote?
+
+    Read off the tally rather than the roster, so a Committee reduced to one member
+    part-way through a case counts the same as one seated alone.
+    """
+    return len(tally.majority_members) + len(tally.dissenting_members) == 1
+
 
 def normalize_recommendation(text: str) -> str:
     """Compare recommendations on their words, not their whitespace or casing."""
@@ -118,7 +136,16 @@ def tally_votes(recommendations: dict[str, str], *, rule: DecisionRule | None = 
 
 
 def status_for(tally: VoteTally) -> TerminalStatus:
-    """Classify a concluded deliberation by how the votes actually fell."""
+    """Classify a concluded deliberation by how the votes actually fell.
+
+    A room of one is the first thing checked. Every decision rule in this module
+    holds that a single member carries the room, which is arithmetically true and
+    institutionally false: there was nobody to disagree. Rather than report that as
+    unanimity, the matter is referred upward, where a decision was always going to
+    be taken anyway.
+    """
+    if sole_member(tally):
+        return TerminalStatus.REFERRED_TO_PRIME_MINISTER
     if tally.unanimous:
         return TerminalStatus.UNANIMOUS_RECOMMENDATION
     if tally.majority_members and tally.dissenting_members:
