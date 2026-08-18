@@ -189,6 +189,11 @@ Three engine behaviours are intentional and easy to "fix" by mistake:
 - **Derived roster fields stay derived.** `attendance`, `degraded`, `sole_member`,
   `executors`, `executor_conflict`, `joint`, and `chambers_represented` are
   `@computed_field`s so a record can never contradict its own membership lists.
+- **Open Government: the record may not read better than the deliberation was.** Every new
+  field that could flatter a case has to carry the qualification with it — a declared budget
+  says it was not enforced, a room of one says nobody agreed with it, a fallback committee
+  says it was the wrong room. When adding a control or a summary, ask what it would look
+  like if it were never applied, and make the record say that.
 - **Old records must still load.** Every field added to `CommitteeRoster`, `FinalReport`, or
   `NoteProvenance` needs a default; tests load v0.1.0-era JSON directly, and any
   `.avfd/cases/` a user has kept must still open. The one deliberate break is v0.2.0 evidence, whose `claim` field

@@ -538,6 +538,42 @@ new adapter joins by being configured, not by editing the protocol.
 never claim an attendance its own roster contradicts. The case file also records the policy
 that produced the roster, so a committee can be read back against the terms it sat under.
 
+## Open Government
+
+Sir Humphrey's objection to open government is that you can have openness or you can have
+government, and the reason he is usually right is that openness is discretionary: someone
+decides afterwards how much of what happened gets written down, and that someone has an
+interest in the answer.
+
+The design's response is to leave nobody that discretion. Three properties do most of the
+work, and each already appears above in a narrower form:
+
+**Facts are computed, opinions are asked.** Whether a member moved, how the votes fell,
+whether a chamber was represented, how many claims came with no falsification criterion —
+all derived from the record rather than reported by a participant with a stake in the
+answer. `PositionChange`, `VoteTally`, and every `@computed_field` on `CommitteeRoster` exist
+so that a flattering account of a case is not expressible.
+
+**Absence is described, never elided.** A member not seated carries the reason it was not
+seated. A question nobody answered is marked `UNRESOLVED` and named. A dissent is kept in
+the dissenter's words alongside its unresolved objections. A committee that could not be
+formed in the right room says so in the terminal, on the outcome page, *and* in the prompt
+handed to the member writing under the limitation — which is the part that matters, since a
+member told it is sitting alone writes differently from one left to assume it was agreed
+with.
+
+**A limit that did not hold is not reported as one.** `token_budget` is recorded with
+`token_budget_enforced: false` beside it. The temptation to let a declared control read as
+an applied one is exactly the failure mode this section exists to prevent, and it is worth
+re-reading whenever a new control is added.
+
+The whole of a case is on disk as JSON under `.avfd/cases/<id>/`, phase by phase and round
+by round, with `outcome.html` rendered from the same data. Nothing in the terminal is
+privileged over what a reader can check later.
+
+This does not make the Committee right. It makes it auditable, which is what software can
+honestly offer in place of being right.
+
 ## Constitutional principles
 
 1. **The matter must eventually be concluded.** Deliberation has a hard round limit (three
@@ -560,6 +596,9 @@ that produced the roster, so a committee can be read back against the terms it s
    position before committing its own, and the openings are kept.
 7. **The Committee says what it did not settle.** A disputed question that no evidence
    answered and no member closed is reported as unresolved, by name.
+8. **Open Government.** Every reason, exclusion, artifact, dissent, and unmet limit is on
+   the record, and the parts that reflect badly on the result are on it too. Openness here
+   is mechanical rather than discretionary — see [Open Government](#open-government).
 
 ## Module map
 

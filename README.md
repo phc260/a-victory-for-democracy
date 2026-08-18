@@ -8,6 +8,9 @@
 
 **The Committee advises. The Prime Minister decides.**
 
+**Open Government: everything the Committee did is on the record — including what it failed
+to do.**
+
 `avfd` puts a hard problem to several independent AI agents, makes each commit a position
 before it can see anyone else's, works out what they actually disagree about, gathers
 evidence on those points, and counts the result under a hard round limit. You get a
@@ -620,6 +623,41 @@ disputed questions close on the same standard: every participating member, or no
 
 For why membership works this way, what each member is told, and the constitutional
 principles behind the design, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+---
+
+## Open Government
+
+> “You can be open, or you can have government.” — the Civil Service position, *Yes, Minister*
+
+The joke works because openness is usually discretionary: someone decides, after the fact,
+how much of what happened to write down. AVFD's answer is to make it mechanical instead. The
+record is not a summary of the deliberation produced afterwards by whoever came out ahead —
+it is the deliberation, written as it happened, including every part of it that reflects
+badly on the result.
+
+What that commits the machinery to, and what enforces it:
+
+| The record must say | Enforced by |
+| --- | --- |
+| who sat, who did not, and *why* not — question, policy, or absence | `excluded_members` reasons, `franchise_note`, the policy in `case.json` |
+| what each member thought before it heard anyone | `opening-positions.json`, digested at the moment of sealing; `opening_intact` if a digest stops matching |
+| who moved, which way, and what moved them | `position_changes`, computed by comparing positions rather than asked for |
+| what the artifacts were, who produced them, and how to re-run them | `Evidence.command`, with `id`, `agent`, and `round` stamped by the engine, never accepted from the reply |
+| evidence that cuts against the member who brought it | `stance: undercuts`, submitted and counted like any other |
+| what the Committee failed to settle | unresolved questions reported by name, never dropped |
+| the dissent, in the dissenter's own words | `dissenting_recommendations` and `dissent_objections`, verbatim |
+| claims nobody could say how to refute | `unfalsifiable_claims`, counted rather than suppressed |
+| when the room was not the right room, or was a room of one | `FALLBACK MEMBERSHIP`, `DEGRADED`, `SOLE MEMBER` — in the terminal, on the page, and in the prompt handed to the member writing under it |
+| a limit that was declared but not applied | `token_budget_enforced: false`, stated in as many words |
+
+Two habits follow from this, and both are in the tests. Anything an agent wrote is escaped
+before printing, so no part of it is silently eaten on the way to your terminal. And nothing
+derived may contradict its own record: attendance, degradation, executors, and the rest are
+computed from the membership lists rather than stored alongside them.
+
+None of it makes the Committee right. It makes the Committee *checkable*, which is the only
+part software can honestly offer.
 
 ---
 
