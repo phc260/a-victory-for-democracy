@@ -65,6 +65,11 @@ ENGINEERING_FALLBACK_NOTE = (
     "execution environment are seated to make up the numbers, and their conclusions "
     "about what the code does are unverified."
 )
+NO_FALLBACK_NOTE = (
+    "The preferred chamber for this question cannot reach quorum, and this policy "
+    "does not authorise seating the other one. No Committee is formed: the matter "
+    "goes to the Prime Minister, who may appoint members or authorise a fallback."
+)
 ONE_CHAMBER_NOTE = (
     "Joint committee incomplete: only one chamber is represented. The absent "
     "chamber's concerns are unrepresented in this record."
@@ -125,7 +130,10 @@ def select(
     barred = {name: policy.bar(name) for name in profiles if not policy.may_sit(name)}
     candidates = {name: p for name, p in profiles.items() if name not in barred}
 
-    selection = _by_capability(candidates, question_type, available=available, quorum=quorum)
+    selection = _by_capability(
+        candidates, question_type,
+        available=available, quorum=quorum, allow_fallback=policy.allow_fallback,
+    )
     # Anyone holding an execution environment and no seat may still be asked what is
     # actually true — barred by policy, or simply not enfranchised by this question.
     #
@@ -155,6 +163,7 @@ def _by_capability(
     *,
     available: set[str] | None = None,
     quorum: int = 1,
+    allow_fallback: bool = False,
 ) -> Selection:
     """Stage one: who is fit to answer this kind of question."""
     general, engineering, excluded = _split(profiles)
@@ -190,23 +199,27 @@ def _by_capability(
         preferred, other, reason = engineering, general, NO_EXECUTABLE_EVIDENCE
         note, fallback_note = ENGINEERING_NOTE, ENGINEERING_FALLBACK_NOTE
 
-    if viable(preferred) or not other:
-        # Either the right room can sit, or there is no other room to widen to. A
-        # committee too small to deliberate is not disguised by seating the wrong
-        # members: the roster reports the shortfall as a lost quorum.
+    if viable(preferred) or not other or not allow_fallback:
+        # The right room can sit; or there is no other room to widen to; or widening
+        # has not been authorised. A committee too small to deliberate is not
+        # disguised by seating members the question did not enfranchise — the
+        # shortfall is reported as a lost quorum and the matter goes upward, which is
+        # an honest answer where a committee of the wrong specialists is not.
         seated = [n for n in profiles if n in preferred]
+        short = other and not viable(preferred) and not allow_fallback
         return Selection(
             question_type=question_type,
             seated=seated,
             chambers=chambers,
             excluded={**excluded, **{n: reason for n in other}},
-            note=note,
+            note=note + ("\n" + NO_FALLBACK_NOTE if short else ""),
         )
 
-    # The preferred committee cannot be formed. Rather than refuse the question, the
-    # franchise widens to the other chamber and the record says plainly that this is
-    # not the right room. Preferred members stay enfranchised, so an absent one is
-    # reported as an empty seat rather than quietly written out of the Committee.
+    # The preferred committee cannot be formed, and this policy has authorised
+    # widening rather than refusing. The franchise widens to the other chamber and the
+    # record says plainly that this is not the right room. Preferred members stay
+    # enfranchised, so an absent one is reported as an empty seat rather than quietly
+    # written out of the Committee.
     seated = [n for n in profiles if n in preferred or n in other]
     return Selection(
         question_type=question_type,

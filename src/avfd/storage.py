@@ -1,12 +1,26 @@
 from __future__ import annotations
 import json
+import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 from pydantic import BaseModel
 
 
+class CaseExists(FileExistsError):
+    """A new proceeding was given an id that already has a record on disk."""
+
+
 def make_case_id() -> str:
-    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    """A sortable, collision-resistant identifier for one proceeding.
+
+    The timestamp is what a human reads; the random suffix is what keeps two
+    proceedings opened in the same second from sharing an audit trail. A whole second
+    is a long time — two terminals, a script, and a scheduled run can easily collide
+    — and the failure would be silent: the second case would write its rounds into the
+    first case's directory and overwrite its report.
+    """
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return f"{stamp}-{secrets.token_hex(4)}"
 
 
 def utc_now_iso() -> str:
@@ -19,8 +33,17 @@ def case_path(root: Path, case_id: str) -> Path:
 
 
 class CaseStore:
-    def __init__(self, root: Path, case_id: str):
+    """The record of one proceeding on disk.
+
+    `new=True` refuses to open a store over an existing case: a new proceeding must
+    never inherit another's evidence, rounds, or report. Attaching to a case that
+    already exists — to add an Implementation Note, say — is the other call.
+    """
+
+    def __init__(self, root: Path, case_id: str, *, new: bool = False):
         self.path = case_path(root, case_id)
+        if new and self.path.exists():
+            raise CaseExists(f"case {case_id} already has a record at {self.path}")
         self.path.mkdir(parents=True, exist_ok=True)
 
     def read_text(self, relative: str) -> str:

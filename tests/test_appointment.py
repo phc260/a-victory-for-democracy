@@ -9,7 +9,7 @@ import json
 import pytest
 
 from avfd.agents.prompting import committee_context_block, evidence_prompt
-from avfd.appointment import CommitteePolicy
+from avfd.appointment import CommitteePolicy, DeliberationLimits
 from avfd.engine import Committee
 from avfd.franchise import select
 from avfd.models import (
@@ -32,6 +32,8 @@ PROFILES = {"reasoner-1": GENERAL, "coder-1": CODING, "coder-2": CODING}
 # The standing policy under test: one capable engineering agent holds no seat.
 RESERVED = "reserved for implementation work"
 POLICY = CommitteePolicy(excluded_members={"coder-2": RESERVED})
+# The same policy, having called the witness. Attendance is a decision, not a status.
+SUMMONING = CommitteePolicy(excluded_members={"coder-2": RESERVED}, summoned=frozenset({"coder-2"}))
 
 
 def bench(**kw):
@@ -61,7 +63,8 @@ def test_capability_does_not_confer_a_seat():
 def test_a_barred_agent_is_never_seated_to_make_up_the_numbers():
     """A shortfall must not overturn the policy — that would be the whole point of it."""
     profiles = {"reasoner-1": GENERAL, "coder-2": CODING}
-    selection = select(profiles, QuestionType.ENGINEERING, policy=POLICY, quorum=2)
+    widening = CommitteePolicy(excluded_members={"coder-2": RESERVED}, allow_fallback=True)
+    selection = select(profiles, QuestionType.ENGINEERING, policy=widening, quorum=2)
 
     assert "coder-2" not in selection.seated, "not even as a fallback member"
     assert selection.seated == ["reasoner-1"], "the franchise widened to who may actually sit"
@@ -105,9 +108,23 @@ def test_a_question_of_judgement_summons_no_witnesses():
 
 def test_policy_carries_resource_terms_without_claiming_to_enforce_them():
     """`token_budget` is a hook for a Treasury that does not exist yet, and says so."""
-    policy = CommitteePolicy(max_rounds=1, token_budget=50_000)
+    policy = CommitteePolicy(limits=DeliberationLimits(max_rounds=1), token_budget=50_000)
     assert policy.summary()["token_budget"] == 50_000
     assert policy.summary()["token_budget_enforced"] is False
+    assert policy.summary()["limits"]["max_rounds"] == 1
+
+
+def test_a_policy_that_widens_the_franchise_has_to_say_so():
+    """No suitably appointed Committee is an honest answer; a wrong room is not."""
+    profiles = {"reasoner-1": GENERAL, "coder-1": CODING}
+    refused = select(profiles, QuestionType.ENGINEERING, quorum=2)
+    widened = select(profiles, QuestionType.ENGINEERING, quorum=2,
+                     policy=CommitteePolicy(allow_fallback=True))
+
+    assert refused.seated == ["coder-1"], "the right chamber, short-handed"
+    assert refused.fallback is False
+    assert "goes to the Prime Minister" in refused.note
+    assert set(widened.seated) == {"coder-1", "reasoner-1"} and widened.fallback is True
 
 
 # --- the engine ---------------------------------------------------------------
@@ -115,7 +132,9 @@ def test_policy_carries_resource_terms_without_claiming_to_enforce_them():
 @pytest.mark.asyncio
 async def test_a_witness_gives_evidence_and_takes_no_vote(tmp_path):
     """The Committee may summon the Civil Service. It acquires no seat by answering."""
-    report = await committee(tmp_path).consider("problem", question_type=QuestionType.ENGINEERING)
+    report = await committee(tmp_path, policy=SUMMONING).consider(
+        "problem", question_type=QuestionType.ENGINEERING
+    )
 
     assert report.committee.voting_members == ["coder-1"]
     assert report.committee.witnesses == ["coder-2"]
@@ -172,8 +191,10 @@ async def test_the_case_record_says_who_sat_and_who_was_summoned(tmp_path):
 @pytest.mark.asyncio
 async def test_a_policy_may_hold_the_committee_to_fewer_rounds(tmp_path):
     """The Treasury may spend less than the caller asked for, never more."""
-    thrifty = Committee(bench(), max_rounds=5, root=tmp_path, policy=CommitteePolicy(max_rounds=2))
-    generous = Committee(bench(), max_rounds=2, root=tmp_path, policy=CommitteePolicy(max_rounds=5))
+    thrifty = Committee(bench(), max_rounds=5, root=tmp_path,
+                        policy=CommitteePolicy(limits=DeliberationLimits(max_rounds=2)))
+    generous = Committee(bench(), max_rounds=2, root=tmp_path,
+                         policy=CommitteePolicy(limits=DeliberationLimits(max_rounds=5)))
 
     assert thrifty.max_rounds == 2
     assert generous.max_rounds == 2

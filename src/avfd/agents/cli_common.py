@@ -1,5 +1,5 @@
 from __future__ import annotations
-import asyncio, json, shutil
+import asyncio, json, shutil, subprocess
 from typing import Any
 
 
@@ -30,6 +30,20 @@ class CommandBacked:
 
     async def available(self) -> bool:
         return have_command(self.command)
+
+
+def probe_command(argv: list[str], timeout: int = 15) -> str:
+    """Run a short command and return whatever it said, however it exited.
+
+    Identity probes are not deliberation: a tool that prints its banner to stderr and
+    exits non-zero has still told us what it is, and refusing to read that would make
+    the check fail exactly where it is most needed.
+    """
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return f"{done.stdout}\n{done.stderr}"
 
 
 async def run_command(argv: list[str], timeout: int = 600) -> tuple[str, str]:

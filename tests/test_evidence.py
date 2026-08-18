@@ -117,7 +117,7 @@ async def test_evidence_from_one_round_is_before_the_committee_in_the_next(tmp_p
         "problem", question_type=QuestionType.MIXED
     )
 
-    assert report.status is TerminalStatus.REFERRED_TO_PRIME_MINISTER
+    assert report.terminated_at_limit is True
     assert report.rounds == 2
     # Round two's investigation is handed the record round one produced.
     second = agents[1].investigations[1]

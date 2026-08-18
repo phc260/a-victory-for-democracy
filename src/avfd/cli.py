@@ -1,6 +1,7 @@
 from __future__ import annotations
 import asyncio
 import os
+from dataclasses import replace
 from enum import StrEnum
 from pathlib import Path
 import typer
@@ -17,6 +18,7 @@ from avfd.agents import (
     GeminiCliAgent,
     OpenAIAgent,
 )
+from avfd.agents.ant import Identity
 from avfd.agents.cli_common import CommandBacked
 from avfd.appointment import RECUSED, CommitteePolicy
 from avfd.engine import Committee, QuorumError
@@ -127,6 +129,27 @@ def check_required(roster: CommitteeRoster) -> list[str]:
     return [name for name in required_members() if name not in roster.participating_members]
 
 
+def no_committee(roster: CommitteeRoster) -> None:
+    """Stop if no Committee can be formed for this question.
+
+    Reported as a referral rather than as a fault. A question whose chamber cannot
+    reach quorum has not failed — it has produced the honest answer that this
+    deployment holds nobody appointed to hear it, which is the Prime Minister's to
+    resolve by appointing someone or by authorising the other chamber to sit.
+    """
+    if roster.has_quorum:
+        return
+    console.print(
+        f"[red]No Committee could be formed for a {roster.question_type} question: "
+        f"{len(roster.participating_members)}/{roster.minimum_quorum} participating.[/red]"
+    )
+    console.print(
+        "[yellow]The matter is referred to the Prime Minister. Appoint a member with "
+        "--allow-member, or authorise the other chamber with --allow-fallback.[/yellow]"
+    )
+    raise typer.Exit(2)
+
+
 def require(roster: CommitteeRoster) -> None:
     """Stop the case if a member this deployment insists on is not there.
 
@@ -151,6 +174,12 @@ def attachment(adapter) -> str:
     """
     if adapter.configured:
         return "yes"
+    if isinstance(adapter, AntCliAgent):
+        # The one adapter whose command name is shared with an unrelated tool. Say
+        # which of the three states this machine is in, since the fix differs: install
+        # it, point AVFD elsewhere, or nothing at all.
+        colour = "yellow" if adapter.identity is Identity.APACHE else "dim"
+        return f"[{colour}]{adapter.identity}[/{colour}]"
     missing = "not installed" if isinstance(adapter, CommandBacked) else "no credential"
     return f"[dim]{missing}[/dim]"
 
@@ -165,11 +194,18 @@ def standing(policy: CommitteePolicy, adapter) -> str:
     return f"[cyan]not appointed{witness}[/cyan]"
 
 
-def policy_for(allow: list[str] | None, recuse: list[str] | None) -> CommitteePolicy:
+def policy_for(
+    allow: list[str] | None,
+    recuse: list[str] | None,
+    *,
+    summon: list[str] | None = None,
+    allow_fallback: bool = False,
+) -> CommitteePolicy:
     """The standing policy, as the Prime Minister has amended it for this case."""
-    return DEFAULT_POLICY.with_appointments(
-        allow=allow, recuse={name: RECUSED for name in (recuse or [])}
+    policy = DEFAULT_POLICY.with_appointments(
+        allow=allow, recuse={name: RECUSED for name in (recuse or [])}, summon=summon,
     )
+    return replace(policy, allow_fallback=allow_fallback) if allow_fallback else policy
 
 
 def chamber_of(roster: CommitteeRoster, name: str) -> str:
@@ -216,10 +252,18 @@ def print_roster(console: Console, roster: CommitteeRoster, *, title: str = "Com
             f"{', '.join(roster.labels(roster.appointed_members))}[/yellow]"
         )
     if roster.witnesses:
-        console.print(
-            f"[dim]Witnesses the Committee may summon: "
-            f"{', '.join(roster.labels(roster.witnesses))} — evidence only, no vote.[/dim]"
-        )
+        waiting = [w for w in roster.witnesses if w not in roster.summoned_witnesses]
+        if waiting:
+            console.print(
+                f"[dim]Witnesses available: {', '.join(roster.labels(waiting))} — "
+                f"not called, and not invoked unless they are.[/dim]"
+            )
+        if roster.summoned_witnesses:
+            console.print(
+                f"[cyan]Witnesses summoned: "
+                f"{', '.join(roster.labels(roster.summoned_witnesses))} — "
+                f"evidence only, no vote.[/cyan]"
+            )
     if roster.executors:
         nomination = ", ".join(roster.labels(roster.executors))
         if roster.executor_conflict:
@@ -323,6 +367,16 @@ def print_outcome(console: Console, report) -> None:
     label = roster.label if roster else (lambda n: n)
     console.print(f"\n[bold]{report.status}[/bold]")
     console.print(f"Case: {report.case_id} | Rounds: {report.rounds} | Question: {report.question_type}")
+    if report.terminated_at_limit:
+        console.print(
+            f"[yellow]Concluded at the round limit ({report.rounds}). The Committee did not "
+            f"agree to conclude; this is what it held when the time ran out.[/yellow]"
+        )
+    if report.tally and report.tally.abstaining_members:
+        stated = ", ".join(
+            f"{escape(label(m))} ({escape(str(d))})" for m, d in report.tally.abstentions.items()
+        )
+        console.print(f"[dim]Voting for no motion: {stated}[/dim]")
     if roster and roster.degraded:
         console.print(
             f"[yellow]Degraded session — attendance {roster.attendance}. "
@@ -335,6 +389,15 @@ def print_outcome(console: Console, report) -> None:
         )
     if roster and roster.sole_member:
         console.print(f"[yellow]{SOLE_MEMBER}[/yellow]")
+
+    if report.motions:
+        console.print("\n[bold]Motions before the Committee:[/bold]")
+        for motion in report.motions:
+            carried = report.tally and motion.id == report.tally.majority_motion
+            mark = "[green]✓[/green]" if carried else " "
+            supporters = ", ".join(escape(label(m)) for m in motion.supported_by) or "—"
+            console.print(f"{mark} [bold]{motion.id}[/bold] {escape(motion.text)}")
+            console.print(f"  [dim]supported by {supporters}[/dim]")
 
     tally = report.tally
     if tally and tally.majority_members and tally.dissenting_members:
@@ -407,6 +470,14 @@ def doctor(
     console.print(
         "[dim]Capability determines who may serve. Policy determines who does serve.[/dim]"
     )
+    limits = policy.limits
+    console.print(
+        f"[dim]Limits: max_rounds={limits.max_rounds}"
+        f", max_witness_calls={limits.max_witness_calls or 'unbounded'}"
+        f"; witnesses attend on summons"
+        f"; fallback to the other chamber {'authorised' if policy.allow_fallback else 'not authorised'}."
+        f"[/dim]"
+    )
 
     if required_members():
         console.print(
@@ -445,6 +516,14 @@ def consider(
         None, "--recuse",
         help="Withdraw a member's seat for this case — it may still give evidence. Repeatable.",
     ),
+    summon: list[str] = typer.Option(
+        None, "--summon",
+        help="Call a witness to attend from the opening round. Repeatable.",
+    ),
+    allow_fallback: bool = typer.Option(
+        False, "--allow-fallback",
+        help="Authorise seating the other chamber if the right one cannot reach quorum.",
+    ),
     root: Path = typer.Option(Path.cwd(), help="Directory in which .avfd case records are stored."),
 ):
     """Convene the Committee and submit a recommendation.
@@ -467,7 +546,7 @@ def consider(
     """
     committee = Committee(
         default_agents(), max_rounds=max_rounds, min_quorum=quorum, root=root,
-        policy=policy_for(allow_member, recuse),
+        policy=policy_for(allow_member, recuse, summon=summon, allow_fallback=allow_fallback),
     )
 
     # Survey before composing: a member being absent should be known before you
@@ -479,17 +558,13 @@ def consider(
     print_roster(console, roster)
     if question is QuestionChoice.AUTO:
         console.print("[dim]Provisional — membership is confirmed once the problem has been read.[/dim]")
-    if not roster.has_quorum:
-        console.print(
-            f"[red]Committee quorum not met: "
-            f"{len(roster.participating_members)}/{roster.minimum_quorum} participating[/red]"
-        )
-        raise typer.Exit(2)
-    if question is not QuestionChoice.AUTO:
-        # This roster is final, so a required member's absence can be reported before
-        # any effort is spent writing the problem. Under `auto` it cannot: the
-        # provisional committee may not be the one that sits, and a member this
-        # question does not enfranchise is not a member who failed to turn up.
+    else:
+        # A stated question type makes this roster final, so a shortfall can be
+        # reported before any effort is spent writing the problem. Under `auto` it
+        # cannot: the provisional committee may not be the one that sits, and a
+        # committee that cannot be formed for a *general* question says nothing about
+        # the engineering one the problem may turn out to be.
+        no_committee(roster)
         require(roster)
 
     def compose(initial: str) -> str | None:
@@ -523,14 +598,10 @@ def consider(
     if classification.question_type is not roster.question_type:
         roster = asyncio.run(committee.survey(classification.question_type))
         print_roster(console, roster, title="Committee convened")
-        if not roster.has_quorum:
-            console.print(
-                f"[red]Committee quorum not met for a {classification.question_type} question: "
-                f"{len(roster.participating_members)}/{roster.minimum_quorum} participating[/red]"
-            )
-            raise typer.Exit(2)
 
-    # Whatever room finally sits must hold whoever this deployment insists on.
+    # One gate, whichever path reached it: the Committee that will actually hear the
+    # question must be able to sit, and must hold whoever this deployment insists on.
+    no_committee(roster)
     require(roster)
 
     async def run():

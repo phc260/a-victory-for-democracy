@@ -93,9 +93,12 @@ def test_a_lost_quorum_is_refused_before_composing(tmp_path, monkeypatch):
 
     monkeypatch.setattr("avfd.gui.compose_problem", refuse_to_compose)
 
-    result = runner.invoke(cli.app, ["consider", "--gui", "--quorum", "2", "--root", str(tmp_path)])
+    result = runner.invoke(cli.app, [
+        "consider", "--gui", "--quorum", "2", "--question-type", "general", "--root", str(tmp_path),
+    ])
     assert result.exit_code == 2
-    assert "quorum not met" in result.output.lower()
+    assert "no committee could be formed" in result.output.lower()
+    assert "referred to the Prime Minister" in result.output
     assert "Unavailable" in result.output
     assert not (tmp_path / ".avfd").exists()
 
@@ -220,12 +223,32 @@ def test_the_implementation_agent_is_a_witness_not_a_member(tmp_path, monkeypatc
     assert case["committee"]["executors"] == ["claude"]
 
 
-def test_the_witness_evidence_reaches_the_record_without_a_vote(tmp_path, monkeypatch):
-    monkeypatch.setattr(cli, "default_agents", coding_bench)
+def test_a_witness_is_not_invoked_until_it_is_summoned(tmp_path, monkeypatch):
+    """An ordinary proceeding spends nobody's context but the Committee's."""
+    bench = coding_bench()
+    monkeypatch.setattr(cli, "default_agents", lambda: bench)
+    witness = next(a for a in bench if a.name == "claude")
 
     result = runner.invoke(cli.app, ["consider", ENGINEERING_PROBLEM, "--root", str(tmp_path)])
     report = json.loads(saved_report(tmp_path))
 
+    assert result.exit_code == 0, result.output
+    assert witness.investigations == [], "available, and never called"
+    assert report["evidence"] == []
+    assert json.loads(saved_case(tmp_path))["summoned_witnesses"] == []
+
+
+def test_the_witness_evidence_reaches_the_record_without_a_vote(tmp_path, monkeypatch):
+    bench = coding_bench()
+    monkeypatch.setattr(cli, "default_agents", lambda: bench)
+    witness = next(a for a in bench if a.name == "claude")
+
+    result = runner.invoke(cli.app, [
+        "consider", ENGINEERING_PROBLEM, "--summon", "claude", "--root", str(tmp_path),
+    ])
+    report = json.loads(saved_report(tmp_path))
+
+    assert witness.investigations, "summoned, and therefore invoked"
     assert [e["agent"] for e in report["evidence"]] == ["claude"]
     assert "patch A fixes it" in result.output
     assert list(report["recommendations"]) == ["codex"], "evidence is not a vote"

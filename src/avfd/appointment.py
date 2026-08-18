@@ -39,6 +39,35 @@ APPOINTED = "appointed to this Committee by the Prime Minister"
 
 
 @dataclass(frozen=True)
+class DeliberationLimits:
+    """What a proceeding may spend before it must finish.
+
+    `max_rounds` is the one that matters and the one the engine enforces absolutely:
+    the deliberation loop cannot run more times than this, whatever any member says
+    about needing another round. The others bound the ways a proceeding could
+    otherwise grow sideways rather than forwards — a Committee that keeps calling
+    witnesses, or keeps reopening what is at issue, without ever advancing a round.
+
+    `None` means unbounded, which is the honest default for the two that have no
+    operational history behind them yet. Adding a limit here is deliberately cheap;
+    the engine reads them and the case record prints them.
+    """
+    max_rounds: int = 3
+    max_witness_calls: int | None = None
+    max_reframes: int | None = None
+
+    def summary(self) -> dict:
+        return {
+            "max_rounds": self.max_rounds,
+            "max_witness_calls": self.max_witness_calls,
+            "max_reframes": self.max_reframes,
+        }
+
+
+DEFAULT_LIMITS = DeliberationLimits()
+
+
+@dataclass(frozen=True)
 class CommitteePolicy:
     """The standing appointment policy, and the Prime Minister's departures from it.
 
@@ -58,7 +87,18 @@ class CommitteePolicy:
     """
     excluded_members: Mapping[str, str] = field(default_factory=dict)
     allowed_members: frozenset[str] = frozenset()
-    max_rounds: int | None = None
+    # Witnesses the Prime Minister has called for this case. Being available to be
+    # summoned is not being summoned: nothing outside this set is invoked, so an
+    # ordinary proceeding spends nobody's context but the Committee's.
+    summoned: frozenset[str] = frozenset()
+    # Seating the wrong room to reach quorum requires saying so first. Off by
+    # default: a Committee that cannot be formed from the members appointed to it is
+    # a fact about this deployment, not a problem to be solved by finding warm bodies.
+    allow_fallback: bool = False
+    # Call every available witness in every round, without waiting to be asked. Off
+    # by default: the Civil Service attends when summoned, not by standing order.
+    auto_summon: bool = False
+    limits: DeliberationLimits = DEFAULT_LIMITS
     token_budget: int | None = None
 
     def may_sit(self, member: str) -> bool:
@@ -80,20 +120,29 @@ class CommitteePolicy:
         return {
             "excluded_members": dict(self.excluded_members),
             "allowed_members": sorted(self.allowed_members),
-            "max_rounds": self.max_rounds,
+            "summoned": sorted(self.summoned),
+            "auto_summon": self.auto_summon,
+            "allow_fallback": self.allow_fallback,
+            "limits": self.limits.summary(),
             # Declared, not enforced. Recorded so a future Treasury has a history.
             "token_budget": self.token_budget,
             "token_budget_enforced": False,
         }
 
     def with_appointments(
-        self, allow: list[str] | None = None, recuse: Mapping[str, str] | None = None
+        self,
+        allow: list[str] | None = None,
+        recuse: Mapping[str, str] | None = None,
+        summon: list[str] | None = None,
     ) -> "CommitteePolicy":
         """This policy, as the Prime Minister has amended it for one case."""
         return CommitteePolicy(
             excluded_members={**self.excluded_members, **dict(recuse or {})},
             allowed_members=self.allowed_members | frozenset(allow or []),
-            max_rounds=self.max_rounds,
+            summoned=self.summoned | frozenset(summon or []),
+            allow_fallback=self.allow_fallback,
+            auto_summon=self.auto_summon,
+            limits=self.limits,
             token_budget=self.token_budget,
         )
 

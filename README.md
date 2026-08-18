@@ -79,7 +79,7 @@ Attached automatically if the command is on your `PATH`. No configuration.
 
 | Member | Command | Chamber | Id |
 | --- | --- | --- | --- |
-| Claude (ant CLI) | `ant` (override with `AVFD_ANT_COMMAND`) | general deliberation | `ant` |
+| Claude (ant CLI) | `ant` — see below | general deliberation | `ant` |
 | Claude Code | `claude` | engineering | `claude` |
 | Codex | `codex` | engineering | `codex` |
 | Gemini CLI | `gemini` | engineering | `gemini-cli` |
@@ -88,6 +88,27 @@ The `ant` member is Claude with no repository and no shell, so it sits in the ge
 chamber — useful where your entitlement is a subscription rather than separately billed API
 access. Claude Code is the same provider *with* a harness, which is why the two sit in
 different chambers and never stand in for each other.
+
+**`ant` is identified before it is attached.** Apache Ant, the Java build tool, has carried
+that executable name since 2000, and a Committee member that answers every prompt with a
+usage message is worse than no member at all. AVFD asks the command what it is and attaches
+only what identifies itself as an Anthropic client. `doctor` reports which of four states
+you are in:
+
+| Standing | Meaning |
+| --- | --- |
+| `yes` | an Anthropic CLI, attached |
+| `Apache Ant (not a Claude provider)` | the build tool is on your `PATH` under this name; point AVFD elsewhere with `AVFD_ANT_COMMAND` |
+| `unrecognized command named ant` | something is there, and it did not identify itself; not attached |
+| `not installed` | nothing on the `PATH` |
+
+Two environment variables configure it, so a change in the CLI's surface costs a line rather
+than a patch:
+
+```bash
+export AVFD_ANT_COMMAND=ant            # the executable to run
+export AVFD_ANT_ARGV="-p {prompt}"     # how the prompt is passed; {prompt} is substituted
+```
 
 ### Reasoning models (API)
 
@@ -186,9 +207,18 @@ vote on whether the code is right. It is still summoned every round of an engine
 mixed case, sees the disputed questions, and its evidence enters the record in full — it
 simply does not vote on what it found.
 
-The Committee reaches a witness through the docket. A member that wants something run raises
-it as a disputed question; every witness sees the docket each round and answers with
-artifacts. No witness is summoned on a question of judgement: nothing there is settled by
+**Available is not attending.** A witness costs real time and context to call, so nothing is
+invoked until it is actually summoned — by you (`--summon claude`), by the Committee (a
+member names it in its assessment, and the engine checks the name against the witnesses
+already available to the case), or by a policy that authorises automatic attendance. An
+ordinary proceeding spends nobody's context but the Committee's.
+
+    The Committee may summon the Civil Service. The Civil Service is not required to
+    attend every meeting.
+
+A summoned witness answers through the docket: a member raises what it wants established as
+a disputed question, and every attending witness sees the docket each round and answers with
+artifacts. No witness is summoned on a question of judgement — nothing there is settled by
 running something, and a harness summoned to answer it would smuggle back in exactly the
 influence the chambers keep out.
 
@@ -220,6 +250,8 @@ gives up the automatic nomination but not its eligibility.
 ```bash
 uv run avfd consider "..." --allow-member claude    # appoint an agent policy would not seat
 uv run avfd consider "..." --recuse codex           # withdraw a seat for this case
+uv run avfd consider "..." --summon claude          # call a witness to attend
+uv run avfd consider "..." --allow-fallback         # authorise the other chamber to sit
 ```
 
 `--allow-member` is the override: no exclusion is permanent, and none is a property of the
@@ -347,13 +379,46 @@ enfranchise merely to make the Committee a more comfortable size.
 
 | Status | Meaning |
 | --- | --- |
-| `UNANIMOUS_RECOMMENDATION` | every participating member agreed |
+| `UNANIMOUS_RECOMMENDATION` | every participating member voted for one motion |
 | `MAJORITY_RECOMMENDATION_WITH_DISSENT` | a group carried the room; the dissent is reported in full |
 | `SPLIT_RECOMMENDATION` | no group carried the room |
 | `INSUFFICIENT_EVIDENCE` | the members judged they could not decide |
 | `REFERRED_TO_PRIME_MINISTER` | no procedural conclusion within the round limit, **or** one member sat and there was nobody to agree with it — it is yours to settle |
 
-Status is **counted** from the members' final recommendations, not asked for, so a dissent
+### Motions
+
+Members vote on **motions**, not on prose. Two members who want the same thing in different
+words are one bloc, and their reasoning is kept beside the vote rather than mixed into it:
+
+```text
+Motions before the Committee:
+✓ M1 Adopt generic marker-class validation
+  supported by Claude (ant CLI), Codex
+  M2 Keep the per-subclass validators
+  supported by —
+```
+
+Identity comes from the register, and matching is textual and deterministic — AVFD never
+asks a model whether two recommendations mean the same thing, because a tally that depends
+on a judgement nobody voted on cannot be reproduced from the record. A member may instead
+`abstain` or hold the evidence `insufficient-evidence`; neither votes for a motion, and
+neither counts towards one carrying.
+
+### The round limit
+
+`--max-rounds` (3 by default) is enforced by the engine, not requested in a prompt. No reply
+insisting that further deliberation is required adds a round. When the limit arrives the
+disposition is deterministic:
+
+```text
+a motion carried   →  that recommendation, with its surviving dissent
+nothing carried    →  unresolved, referred to the Prime Minister
+```
+
+Either way the record is marked `Concluded at the round limit`, and the unresolved questions
+and claims survive into it.
+
+Status is **counted** from the members' final votes, not asked for, so a dissent
 cannot be reported away. A dissenting member's recommendation and its unresolved objections
 are printed alongside the majority. Disagreement is an output, not a failure.
 
@@ -443,12 +508,15 @@ recommendation rests on claims of that kind.
 
 ```text
 .avfd/cases/<case-id>/
-├── case.json                  # problem, question type, roster, witnesses, policy, decision rule
+├── case.json                  # problem, question type, roster, witnesses, policy, limits
+│                              # (`report.json` carries the initial roster and the
+│                              #  membership events, so a mid-case departure is visible)
 ├── opening-positions.json     # what each member thought before it heard anyone, with digests
 ├── round-01/
 │   ├── proposals.json
 │   ├── disputes.json          # the docket of disputed questions
 │   ├── evidence.json
+│   ├── motions.json           # what the Committee is voting on, numbered
 │   ├── challenges.json
 │   ├── revisions.json
 │   ├── position-changes.json  # who moved, which way, and why
@@ -525,6 +593,8 @@ authorizes AVFD to modify a repository.
 | `--quorum` | `1` | smallest committee that may sit |
 | `--allow-member` | — | appoint an agent standing policy would not seat; repeatable |
 | `--recuse` | — | withdraw a member's seat for this case; it may still give evidence; repeatable |
+| `--summon` | — | call a witness to attend from the opening round; repeatable |
+| `--allow-fallback` | off | authorise the other chamber to sit if the right one cannot reach quorum |
 | `--root` | cwd | where `.avfd/cases/` is written |
 
 ### `avfd implementation-note <case-id>`
@@ -551,9 +621,17 @@ agent is a witness by default. That is working as intended, and the outcome is r
 advice referred to you. If a second voice is worth the tokens for this case, appoint it:
 `--allow-member claude`.
 
-**`COMMITTEE STATUS: FALLBACK MEMBERSHIP` on every general question**
-You have coding agents but no reasoning models. Install the `ant` CLI, or set
-`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY`, and the right chamber will sit.
+**`No Committee could be formed for a GENERAL_DELIBERATION question`**
+You have coding agents but no reasoning models, and seating the wrong chamber is not
+automatic. Install the `ant` CLI, or set `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or
+`GEMINI_API_KEY`, and the right chamber will sit. To proceed anyway with the members you
+have — accepting that this is not the preferred committee for the question — pass
+`--allow-fallback`, which is recorded prominently in the case.
+
+**A witness gave no evidence**
+Check whether it was actually summoned. Availability is not attendance: `Witnesses
+available` means nothing was invoked, `Witnesses summoned` means it was. Call one with
+`--summon`.
 
 **A member is attached but shows as unavailable**
 Rare now: attachment already asks whether this machine can reach the provider, so a CLI that

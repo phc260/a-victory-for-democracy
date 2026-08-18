@@ -12,6 +12,7 @@ import pytest
 
 from avfd.agents.prompting import committee_context_block, proposal_prompt
 from avfd.engine import Committee
+from avfd.appointment import CommitteePolicy
 from avfd.franchise import select
 from avfd.models import (
     AgentProfile,
@@ -85,8 +86,16 @@ def test_an_agent_without_deliberation_capability_is_never_seated():
 
 # --- when the preferred committee cannot be formed ---------------------------
 
+# Widening the franchise is an authorisation, not a default. These tests pass it
+# explicitly; `test_appointment.py` covers what happens when nobody authorised it.
+FALLBACK = CommitteePolicy(allow_fallback=True)
+
+
 def test_a_general_question_falls_back_rather_than_refusing_to_sit():
-    selection = select(PROFILES, QuestionType.GENERAL_DELIBERATION, available={"coder-1", "coder-2"})
+    selection = select(
+        PROFILES, QuestionType.GENERAL_DELIBERATION,
+        available={"coder-1", "coder-2"}, policy=FALLBACK,
+    )
 
     assert selection.fallback is True
     assert "coder-1" in selection.seated
@@ -97,7 +106,7 @@ def test_a_general_question_falls_back_rather_than_refusing_to_sit():
 def test_a_chamber_too_small_to_deliberate_widens_rather_than_answering_alone():
     """One member is not a committee. The other chamber joins, and the record says so."""
     profiles = {"reasoner-1": GENERAL, "coder-1": CODING, "coder-2": CODING}
-    selection = select(profiles, QuestionType.GENERAL_DELIBERATION, quorum=2)
+    selection = select(profiles, QuestionType.GENERAL_DELIBERATION, quorum=2, policy=FALLBACK)
 
     assert selection.fallback is True
     assert selection.seated == ["reasoner-1", "coder-1", "coder-2"]
@@ -113,7 +122,7 @@ def test_a_committee_with_nowhere_to_widen_reports_a_shortfall_not_a_fallback():
 
 
 def test_an_engineering_question_says_so_when_nothing_can_be_run():
-    selection = select({"reasoner-1": GENERAL}, QuestionType.ENGINEERING)
+    selection = select({"reasoner-1": GENERAL}, QuestionType.ENGINEERING, policy=FALLBACK)
 
     assert selection.seated == ["reasoner-1"]
     assert selection.fallback is True
@@ -285,7 +294,7 @@ async def test_a_member_with_no_execution_environment_is_told_not_to_claim_resul
 @pytest.mark.asyncio
 async def test_a_fallback_committee_is_told_it_is_the_wrong_room(tmp_path):
     agents = [UnavailableFake("reasoner-1", "X"), CodingFake("coder-1", "X")]
-    roster = await Committee(agents, min_quorum=1, root=tmp_path).survey(
+    roster = await Committee(agents, min_quorum=1, root=tmp_path, policy=FALLBACK).survey(
         QuestionType.GENERAL_DELIBERATION
     )
     block = committee_context_block(context_for(roster, "coder-1", CODING))

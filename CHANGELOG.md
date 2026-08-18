@@ -1,5 +1,56 @@
 # Changelog
 
+## v0.5.0 — Commissioning
+
+The architecture is frozen; this pass makes it safe to run. Each item closes a failure
+that a reader of the record could not have detected afterwards, which is the difference
+between a machine that behaves well and one that can be trusted to.
+
+- **No phantom votes.** A member that answers one phase and fails the next leaves the
+  Committee, and leaving is total: `_finish` counts only members still on the roster,
+  so `set(recommendations) == set(participating_members)` holds by construction. A
+  revision from an agent that died before the votes were counted is no longer a vote,
+  a majority, or a dissent.
+- **Votes are cast on motions, not on prose.** New rule module `motions.py` keeps a
+  register of what the Committee is actually voting on. Two members who want the same
+  thing in different words are one bloc; their reasoning survives separately in the
+  positions. Matching is textual and deterministic — no model is ever asked whether
+  two recommendations mean the same thing. `abstain` and `insufficient-evidence` are
+  dispositions that carry no motion, and are left out of the totals rather than
+  counted as support.
+- **The round ceiling is the engine's.** `max_rounds` was already a bound on the loop;
+  it is now also a deterministic disposition. At the limit a motion that carries is
+  reported with its surviving dissent, and anything short of that — a split, an
+  abstaining room, a Committee of one — goes to the Prime Minister with its unresolved
+  questions intact. `terminated_at_limit` marks the record either way, and no reply
+  insisting that further deliberation is required adds a round.
+- **`DeliberationLimits`** groups `max_rounds`, `max_witness_calls`, and `max_reframes`
+  on the policy, so the ways a proceeding could grow sideways have somewhere to be
+  bounded. Witness calls are counted and capped.
+- **The Civil Service attends when summoned.** Being an available witness no longer
+  means being invoked. Witnesses attend on an explicit summons — the Prime Minister's
+  (`--summon`), the Committee's (named in an assessment, checked against the witnesses
+  already available), or a policy that authorises automatic invocation. An ordinary
+  proceeding now spends nobody's context but the Committee's.
+- **Qualified failure beats the wrong room.** Widening the franchise to another chamber
+  requires `allow_fallback` on the policy or `--allow-fallback`. Without it, a question
+  whose chamber cannot reach quorum produces no Committee and a referral to the Prime
+  Minister, rather than a committee of the wrong specialists.
+- **Collision-safe case ids.** `20260818T054822Z-a81f42c7`: still sortable, no longer
+  able to collide within a second. A new proceeding refuses to open over an existing
+  record instead of overwriting it.
+- **`ant` is identified, not assumed.** Apache Ant has carried that executable name
+  since 2000. The adapter asks the command what it is and attaches only what
+  identifies itself as an Anthropic client; `doctor` reports *Anthropic CLI*, *Apache
+  Ant (not a Claude provider)*, *unrecognized*, or *not installed*. The invocation is a
+  configured argv template (`AVFD_ANT_ARGV`), so a change in the CLI's surface costs a
+  line of configuration.
+- **Open Government, hardened.** The report carries `initial_committee` beside the
+  final one and a `membership_events` log, so a member that vanished mid-proceeding is
+  reconstructable rather than merely absent. The ballot box knows who it is waiting
+  for, refuses to close over a missing opening from a member still present, and
+  verifies the record **on disk** rather than only the copy in memory.
+
 ## v0.4.0 — Capability is not entitlement
 
 > **Capability determines who may serve. Policy determines who does serve.**

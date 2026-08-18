@@ -85,18 +85,66 @@ def test_a_credential_attaches_a_general_purpose_deliberator(monkeypatch, no_cre
     assert not attached["gpt"].profile.has_execution_environment, "no repository, no shell"
 
 
-def test_a_cli_deliberator_attaches_on_being_installed(no_credentials, installed):
+@pytest.fixture
+def ant_says(monkeypatch):
+    """Control what the local `ant` claims to be, since two tools share the name."""
+    def banner(text):
+        monkeypatch.setattr("avfd.agents.ant.probe_command", lambda *a, **k: text)
+    return banner
+
+
+def test_a_cli_deliberator_attaches_on_being_installed(no_credentials, installed, ant_says):
     """The deployment with a CLI entitlement and no API billing still has a chamber.
 
     A general-purpose member is one with no execution environment. How it is reached
     — an API call or a local command — decides nothing about which chamber it sits in.
     """
     installed("ant", "claude", "codex")
+    ant_says("Anthropic CLI 1.2.3")
     attached = {a.name: a for a in default_agents()}
 
     assert "ant" in attached, "no credential is required to attach a CLI member"
     assert attached["ant"].chamber is Chamber.GENERAL
     assert not attached["ant"].profile.has_execution_environment, "no repository, no shell"
+
+
+def test_a_build_tool_that_answers_to_ant_is_not_a_committee_member(no_credentials, installed, ant_says):
+    """Apache Ant has carried that name since 2000, and cannot deliberate.
+
+    Attaching it would produce a member that answers every prompt with a usage
+    message, and a deployment that believes it has a general chamber when it has a
+    build tool.
+    """
+    from avfd.agents.ant import AntCliAgent, Identity
+
+    installed("ant", "claude", "codex")
+    ant_says("Apache Ant(TM) version 1.10.13 compiled on January 4 2023")
+
+    assert AntCliAgent().identity is Identity.APACHE
+    assert "ant" not in {a.name for a in default_agents()}
+
+
+def test_an_unrecognized_command_named_ant_is_not_attached(no_credentials, installed, ant_says):
+    """Silence is not identification. The benefit of the doubt goes to not sitting."""
+    from avfd.agents.ant import AntCliAgent, Identity
+
+    installed("ant")
+    ant_says("")
+
+    assert AntCliAgent().identity is Identity.UNRECOGNIZED
+    assert "ant" not in {a.name for a in default_agents()}
+
+
+def test_the_ant_invocation_is_configuration_not_code(monkeypatch):
+    """A change in the CLI's surface should cost a line of configuration."""
+    from avfd.agents.ant import AntCliAgent
+
+    monkeypatch.setenv("AVFD_ANT_ARGV", "chat --json {prompt}")
+    monkeypatch.setenv("AVFD_ANT_COMMAND", "anthropic")
+
+    assert AntCliAgent().argv_for("who governs?") == [
+        "anthropic", "chat", "--json", "who governs?",
+    ]
 
 
 def test_an_uninstalled_cli_is_absent_rather_than_misconfigured(no_credentials, installed):
@@ -216,12 +264,29 @@ async def test_insufficient_evidence_is_still_the_members_to_declare(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_no_procedural_conclusion_refers_upward(tmp_path):
+async def test_the_round_limit_reports_the_motion_that_carried(tmp_path):
+    """At the ceiling the disposition is read off the votes, and is deterministic."""
     agents = trio()
     for agent in agents:
         agent.ready = False
     report = await committee(agents, tmp_path, max_rounds=2).consider("problem")
+
+    assert report.rounds == 2 and report.terminated_at_limit is True
+    assert report.status is TerminalStatus.UNANIMOUS_RECOMMENDATION
+    assert report.tally.majority_recommendation == BUNDLE
+
+
+@pytest.mark.asyncio
+async def test_a_divided_committee_at_the_limit_refers_upward(tmp_path):
+    """Nothing carried, so nothing is reported as carried."""
+    agents = trio(BUNDLE, DOWNLOAD, "Ship neither")
+    for agent in agents:
+        agent.ready = False
+    report = await committee(agents, tmp_path, max_rounds=2).consider("problem")
+
+    assert report.terminated_at_limit is True
     assert report.status is TerminalStatus.REFERRED_TO_PRIME_MINISTER
+    assert report.tally.majority_members == []
 
 
 # --- 7/8. degraded and lost quorum ------------------------------------------

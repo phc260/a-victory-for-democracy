@@ -12,10 +12,12 @@ from avfd.claims import (
     unfalsifiable,
 )
 from avfd.disputes import Docket
+from avfd.motions import MotionRegister, ballot_for, stamp as stamp_motion
 from avfd.franchise import select
 from avfd.models import (
     AgentProfile,
     Appointment,
+    Ballot,
     Capability,
     CommitteeContext,
     CommitteeRole,
@@ -23,6 +25,9 @@ from avfd.models import (
     DisputedQuestion,
     Evidence,
     FinalReport,
+    MembershipEvent,
+    MembershipEventKind,
+    Motion,
     Position,
     PositionChange,
     QuestionType,
@@ -30,7 +35,7 @@ from avfd.models import (
     VoteTally,
 )
 from avfd.sealing import SealedProposals
-from avfd.storage import CaseStore, make_case_id
+from avfd.storage import CaseStore, make_case_id, utc_now_iso
 from avfd.voting import DEFAULT_RULE, DecisionRule, status_for, tally_votes
 
 
@@ -72,8 +77,10 @@ class Committee:
         self.agents = agents
         self.policy = policy or NO_POLICY
         # A policy may hold the Committee to fewer rounds than the caller asked for.
-        # It is a ceiling, never a floor: policy can spend less, never more.
-        self.max_rounds = min(max_rounds, self.policy.max_rounds or max_rounds)
+        # It is a ceiling, never a floor: policy can spend less, never more. Whatever
+        # comes out of this is absolute — the deliberation loop is bounded by it, and
+        # no reply from any member can add a round.
+        self.max_rounds = max(1, min(max_rounds, self.policy.limits.max_rounds))
         self.min_quorum = min_quorum
         self.root = root or Path.cwd()
         self.decision_rule = decision_rule or DEFAULT_RULE
@@ -109,6 +116,7 @@ class Committee:
             participating_members=[n for n in seated if n in available],
             unavailable_members=[n for n in seated if n not in available],
             minimum_quorum=self.min_quorum,
+            max_rounds=self.max_rounds,
             display_names={a.name: a.label for a in self.agents},
             excluded_members=selection.excluded,
             member_chambers=dict(selection.chambers),
@@ -118,6 +126,11 @@ class Committee:
             # An absent witness is not an empty seat, so only those actually here are
             # recorded: nothing is owed to the Committee by an agent with no vote.
             witnesses=[n for n in selection.witnesses if n in available],
+            # Only those actually called. Availability costs nothing; attendance does.
+            summoned_witnesses=[
+                n for n in selection.witnesses
+                if n in available and (self.policy.auto_summon or n in self.policy.summoned)
+            ],
             appointed_members=list(selection.appointed),
             # Independent of both seat and witness box: an agent that neither sat nor
             # testified may still be the right one to do the work afterwards.
@@ -142,30 +155,52 @@ class Committee:
         by_name = {a.name: a for a in self.agents}
         return [by_name[name] for name in roster.witnesses if name in by_name]
 
-    async def _run_phase(self, agents: list[Agent], calls, roster: CommitteeRoster):
+    async def _run_phase(
+        self,
+        agents: list[Agent],
+        calls,
+        roster: CommitteeRoster,
+        *,
+        phase: str = "",
+        round_no: int = 0,
+        events: list[MembershipEvent] | None = None,
+    ):
         """Run one phase across the seated members, tolerating individual failures.
 
         A member whose adapter dies mid-case leaves the deliberation rather than
         ending it. Quorum is re-checked immediately, so losing too many members still
         stops the Committee — it just does so deliberately instead of by traceback.
+
+        Leaving is total. A member that answered an earlier phase and failed this one
+        keeps nothing from the earlier answer: it is off the roster, and everything
+        counted at the end is counted from the roster.
         """
         results = await asyncio.gather(*calls, return_exceptions=True)
         survivors, outputs, lost = [], [], []
         for agent, result in zip(agents, results):
             if isinstance(result, Exception):
-                lost.append(agent)
+                lost.append((agent, result))
             else:
                 survivors.append(agent)
                 outputs.append(result)
 
         if lost:
-            for agent in lost:
+            for agent, error in lost:
                 if agent.name in roster.participating_members:
                     roster.participating_members.remove(agent.name)
                 if agent.name not in roster.unavailable_members:
                     roster.unavailable_members.append(agent.name)
+                if events is not None:
+                    events.append(MembershipEvent(
+                        member=agent.name,
+                        event=MembershipEventKind.WITHDRAWN,
+                        round=round_no,
+                        phase=phase,
+                        reason=f"{type(error).__name__}: {error}"[:300],
+                        at=utc_now_iso(),
+                    ))
             if not roster.has_quorum:
-                names = ", ".join(a.name for a in lost)
+                names = ", ".join(a.name for a, _ in lost)
                 raise QuorumError(
                     f"Committee quorum lost during deliberation ({names} failed): "
                     f"{len(roster.participating_members)}/{roster.minimum_quorum} remaining"
@@ -183,6 +218,7 @@ class Committee:
         round_no: int = 0,
         evidence: list[Evidence] | None = None,
         disputes: list[DisputedQuestion] | None = None,
+        motions: list[Motion] | None = None,
     ) -> CommitteeContext:
         """The authoritative institutional context handed to one member."""
         return CommitteeContext(
@@ -195,6 +231,7 @@ class Committee:
             round=round_no,
             evidence=list(evidence or []),
             disputed_questions=[q.model_copy(deep=True) for q in (disputes or [])],
+            motions=[m.model_copy(deep=True) for m in (motions or [])],
         )
 
     async def _frame_disputes(
@@ -235,6 +272,7 @@ class Committee:
         record: list[Evidence],
         docket: Docket,
         round_no: int,
+        motions: list[Motion] | None = None,
     ) -> list[Evidence]:
         """Ask everyone holding an execution environment what is actually true.
 
@@ -255,7 +293,11 @@ class Committee:
         """
         investigating = [
             (a, Appointment.MEMBER) for a in agents if a.profile.has_execution_environment
-        ] + [(a, Appointment.WITNESS) for a in summoned if a.profile.has_execution_environment]
+        ] + [
+            (a, Appointment.WITNESS)
+            for a in summoned
+            if a.profile.has_execution_environment and a.name in roster.summoned_witnesses
+        ]
         if not investigating:
             return []
         witnesses = [a for a, _ in investigating]
@@ -268,7 +310,7 @@ class Committee:
                         a, case_id, roster,
                         role=CommitteeRole.EVIDENCE_WITNESS, appointment=appointment,
                         round_no=round_no,
-                        evidence=record, disputes=docket.questions,
+                        evidence=record, disputes=docket.questions, motions=motions,
                     ),
                     problem,
                     positions,
@@ -294,6 +336,46 @@ class Committee:
                 }))
         return gathered
 
+    def _summon_witnesses(
+        self,
+        assessments: list,
+        roster: CommitteeRoster,
+        available: list[Agent],
+        events: list[MembershipEvent],
+        round_no: int,
+        *,
+        called: int,
+    ) -> int:
+        """Call the witnesses the Committee asked for. Returns how many were newly called.
+
+        Three gates, all of them cheap to check and none of them a model's decision:
+        the witness must already be available to this case, it must not already have
+        been called, and the policy's ceiling on witness calls must not be reached.
+        Anything else a member names is dropped, since a summons is an instruction to
+        spend somebody's context and a member should not be able to spend it by
+        inventing a name.
+        """
+        attending = {a.name for a in available}
+        ceiling = self.policy.limits.max_witness_calls
+        newly = 0
+        for assessment in assessments:
+            for name in getattr(assessment, "summon", []) or []:
+                if name not in attending or name in roster.summoned_witnesses:
+                    continue
+                if ceiling is not None and called + newly >= ceiling:
+                    continue
+                roster.summoned_witnesses.append(name)
+                newly += 1
+                events.append(MembershipEvent(
+                    member=name,
+                    event=MembershipEventKind.SUMMONED,
+                    round=round_no,
+                    phase="assessment",
+                    reason=f"summoned by {assessment.agent}",
+                    at=utc_now_iso(),
+                ))
+        return newly
+
     async def consider(
         self,
         problem: str,
@@ -311,18 +393,38 @@ class Committee:
                 f"Committee quorum not met: {len(roster.participating_members)}/{roster.minimum_quorum} available"
             )
         agents = self.seat(roster)
-        # Summoned, not seated. The Committee may put its docket to the Civil
-        # Service; the Civil Service does not thereby acquire a seat at the table.
+        # Available to be summoned. The Committee may put its docket to the Civil
+        # Service; the Civil Service does not thereby acquire a seat at the table —
+        # nor is it required to attend every meeting. Nothing here is invoked until
+        # it appears in `roster.summoned_witnesses`.
         summoned = self.summon(roster)
 
+        # The Committee as it was formed. Kept beside the roster the case ends with,
+        # which the engine edits as members withdraw.
+        initial_roster = roster.model_copy(deep=True)
+        events: list[MembershipEvent] = [
+            MembershipEvent(
+                member=name, event=MembershipEventKind.SEATED, phase="convening", at=utc_now_iso(),
+            )
+            for name in roster.participating_members
+        ] + [
+            MembershipEvent(
+                member=name, event=MembershipEventKind.SUMMONED, phase="convening",
+                reason="summoned before the proceeding opened", at=utc_now_iso(),
+            )
+            for name in roster.summoned_witnesses
+        ]
+        witness_calls = 0
+
         case_id = make_case_id()
-        store = CaseStore(self.root, case_id)
+        store = CaseStore(self.root, case_id, new=True)
         store.write("case.json", {
             "case_id": case_id,
             "problem": problem,
             "question_type": str(roster.question_type),
             "agents": [a.name for a in agents],
             "witnesses": [a.name for a in summoned],
+            "summoned_witnesses": list(roster.summoned_witnesses),
             "committee": roster.model_dump(mode="json"),
             "max_rounds": self.max_rounds,
             "decision_rule": self.decision_rule.name,
@@ -331,6 +433,7 @@ class Committee:
 
         record: list[Evidence] = []
         docket = Docket()
+        register = MotionRegister()
 
         def contexts_for(round_no: int) -> dict[str, CommitteeContext]:
             # Rebuilt at each stage so evidence and disputed questions raised in one
@@ -340,7 +443,7 @@ class Committee:
             return {
                 a.name: self.context_for(
                     a, case_id, roster, round_no=round_no,
-                    evidence=record, disputes=docket.questions,
+                    evidence=record, disputes=docket.questions, motions=register.motions,
                 )
                 for a in self.agents
                 if a.name in roster.voting_members
@@ -353,13 +456,19 @@ class Committee:
         # the call, not a request in the prompt. What comes back goes into a sealed
         # box that refuses to be read until every member has posted.
         contexts = contexts_for(0)
+        opening = SealedProposals(expected=[a.name for a in agents])
         agents, proposals = await self._run_phase(
-            agents, [a.propose(contexts[a.name], problem) for a in agents], roster
+            agents, [a.propose(contexts[a.name], problem) for a in agents], roster,
+            phase="opening", round_no=0, events=events,
         )
-        opening = SealedProposals()
         for agent, position in zip(agents, proposals):
-            opening.seal(agent.name, stamp_claims(agent.name, 0, position))
-        opening.commit()
+            # The motion each member moves is entered here, in roster order, so two
+            # members who moved the same thing are one bloc from the first round.
+            stamped = stamp_motion(
+                register, stamp_claims(agent.name, 0, position), member=agent.name, round_no=0
+            )
+            opening.seal(agent.name, stamped)
+        opening.commit(present=[a.name for a in agents])
         store.write("opening-positions.json", opening.record())
         positions = opening.reveal()
 
@@ -388,7 +497,8 @@ class Committee:
             # --- 3. argue it -------------------------------------------------
             contexts = contexts_for(round_no)
             agents, challenge_sets = await self._run_phase(
-                agents, [a.challenge(contexts[a.name], problem, positions) for a in agents], roster
+                agents, [a.challenge(contexts[a.name], problem, positions) for a in agents], roster,
+                phase="challenge", round_no=round_no, events=events,
             )
             challenges = [c for group in challenge_sets for c in group]
             store.write(f"{round_dir}/challenges.json", [c.model_dump(mode="json") for c in challenges])
@@ -401,11 +511,21 @@ class Committee:
                     for a in agents
                 ],
                 roster,
+                phase="revision", round_no=round_no, events=events,
             )
             revisions = {
-                r.agent: r.model_copy(update={"position": stamp_claims(r.agent, round_no, r.position)})
+                r.agent: r.model_copy(update={"position": stamp_motion(
+                    register,
+                    stamp_claims(r.agent, round_no, r.position),
+                    member=r.agent,
+                    round_no=round_no,
+                    # This round's ballot, from this round's reply.
+                    motion_id=r.motion_id,
+                    text=r.motion or r.position.recommendation,
+                )})
                 for r in revisions_list
             }
+            store.write(f"{round_dir}/motions.json", register.snapshot())
             store.write(f"{round_dir}/revisions.json", revisions)
 
             # Whether a member moved is read off the positions, not reported by it.
@@ -424,10 +544,18 @@ class Committee:
 
             # --- 4. is it settled? -------------------------------------------
             agents, assessments_list = await self._run_phase(
-                agents, [a.assess(contexts[a.name], problem, revisions) for a in agents], roster
+                agents, [a.assess(contexts[a.name], problem, revisions) for a in agents], roster,
+                phase="assessment", round_no=round_no, events=events,
             )
             assessments = {a.agent: a for a in assessments_list}
             store.write(f"{round_dir}/assessments.json", assessments)
+
+            # The Committee may call a witness it has not yet called. Only a witness
+            # already available to this case, only once, and only within whatever
+            # ceiling the policy set on witness calls.
+            witness_calls += self._summon_witnesses(
+                assessments_list, roster, summoned, events, round_no, called=witness_calls
+            )
 
             # A question closes only when every participating member says it has.
             docket.resolve(
@@ -443,35 +571,73 @@ class Committee:
                 return self._finish(
                     store, case_id, problem, agents, round_no, declared,
                     revisions, assessments, roster, record, opening, docket, changes,
+                    events=events, initial_roster=initial_roster, register=register,
                 )
 
             positions = {name: rev.position for name, rev in revisions.items()}
             previous = {name: rev.position for name, rev in revisions.items()}
 
-        # No procedural conclusion after the hard limit: the matter goes upward.
+        # The ceiling. The loop cannot run again — no reply, however insistent that
+        # further deliberation is required, adds a round — so the proceeding is
+        # finished here on what the Committee actually holds. `_outcome` decides the
+        # disposition from the votes: a motion that carries is reported with its
+        # surviving dissent; anything short of that goes to the Prime Minister.
         return self._finish(
             store, case_id, problem, agents, self.max_rounds,
             TerminalStatus.REFERRED_TO_PRIME_MINISTER, last_revisions, last_assessments,
             roster, record, opening, docket, changes,
+            events=events, initial_roster=initial_roster, register=register,
+            at_limit=True,
         )
 
     @staticmethod
-    def _outcome(declared: TerminalStatus, tally: VoteTally) -> TerminalStatus:
+    def _outcome(declared: TerminalStatus, tally: VoteTally, *, at_limit: bool = False) -> TerminalStatus:
         """Classify the result.
 
         Whether the evidence sufficed, or the matter must go to the Prime Minister, is
         the members' judgement to declare. How the votes fell is arithmetic, and is
         counted rather than asked for — so a dissent cannot be reported away.
+
+        At the round ceiling nobody declared anything, so the disposition is read off
+        the votes alone and is deterministic: a motion that carries under the rule in
+        force is reported with whatever dissent survived it, and anything short of
+        that — a split, an abstaining room, a Committee of one — goes upward.
         """
+        if at_limit:
+            carried = bool(tally.majority_members) and tally.majority_recommendation is not None
+            return status_for(tally) if carried else TerminalStatus.REFERRED_TO_PRIME_MINISTER
         if declared in (TerminalStatus.INSUFFICIENT_EVIDENCE, TerminalStatus.REFERRED_TO_PRIME_MINISTER):
             return declared
         return status_for(tally)
 
     def _finish(self, store, case_id, problem, agents, rounds, declared, revisions, assessments,
-                roster, evidence, opening, docket, changes):
+                roster, evidence, opening, docket, changes, *, events=None, initial_roster=None,
+                register=None, at_limit=False):
+        # Only members still on the Committee are counted. A member that answered an
+        # earlier phase and then failed has withdrawn, and a withdrawn member's last
+        # answer is not a vote: leaving it in `revisions` would let it carry a motion,
+        # swell a majority, or file a dissent from outside the room. Everything below
+        # is derived from this filtered set, so the invariant
+        # `set(recommendations) == set(participating_members)` holds by construction.
+        seated = [a.name for a in agents]
+        revisions = {name: rev for name, rev in (revisions or {}).items() if name in seated}
+        assessments = {name: a for name, a in (assessments or {}).items() if name in seated}
+        if set(revisions) != set(seated):
+            # Reachable only if a member left the roster without leaving `agents`, or
+            # the reverse. Both would silently corrupt the count, so stop instead.
+            raise QuorumError(
+                "Committee record is inconsistent: "
+                f"{sorted(set(seated) ^ set(revisions))} counted but not participating"
+            )
+
         recommendations = {name: rev.position.recommendation for name, rev in revisions.items()}
         rationale = "; ".join(f"{name}: {a.rationale}" for name, a in assessments.items())
-        tally = tally_votes(recommendations, rule=self.decision_rule)
+        # Votes are cast on motions; the prose travels with the ballot rather than
+        # defining it.
+        tally = tally_votes(
+            {name: ballot_for(rev.position) for name, rev in revisions.items()},
+            rule=self.decision_rule,
+        )
         # Keep the dissenters' unresolved objections with the dissent itself.
         objections = [
             objection
@@ -487,18 +653,22 @@ class Committee:
         report = FinalReport(
             case_id=case_id,
             problem=problem,
-            status=self._outcome(declared, tally),
+            status=self._outcome(declared, tally, at_limit=at_limit),
             rounds=rounds,
-            participating_agents=[a.name for a in agents],
+            participating_agents=list(revisions),
             recommendations=recommendations,
             rationale=rationale,
             committee=roster,
+            initial_committee=initial_roster,
+            membership_events=list(events or []),
+            motions=list(register.motions) if register else [],
+            terminated_at_limit=at_limit,
             tally=tally,
             dissent_objections=objections,
             question_type=roster.question_type,
             evidence=list(evidence),
             opening_positions=opening.reveal(),
-            opening_intact=opening.intact(),
+            opening_intact=opening.intact(store.path / "opening-positions.json"),
             disputed_questions=list(docket.questions),
             position_changes=list(changes),
             evidence_summary=summarize_evidence(evidence),

@@ -9,7 +9,7 @@ uv sync --extra dev          # install, with pytest and pytest-asyncio
 uv run pytest -q             # full suite (fast: no real agent is ever spawned)
 uv run pytest tests/test_franchise.py -q                       # one file
 uv run pytest tests/test_evidence.py::test_a_failed_investigation_costs_no_seat  # one test
-uv run avfd doctor           # adapters, capabilities, standing, and the committee per question
+uv run avfd doctor           # adapters, identity, standing, limits, and the committee per question
 uv run avfd consider "..." --question-type engineering --root <scratch-dir>
 uv run avfd consider "..." --allow-member claude --root <scratch-dir>   # appoint an agent policy bars
 ```
@@ -44,7 +44,8 @@ deliberation. Change the rule *there*, not in `engine.py`:
 | Module | Question it answers |
 | --- | --- |
 | `franchise.py` | who is enfranchised for this question type |
-| `appointment.py` | who is permitted to sit, and what an agent is for one case |
+| `appointment.py` | who is permitted to sit, and what a proceeding may spend |
+| `motions.py` | what is being voted on, and which votes are the same vote |
 | `voting.py` | when a group of members carries the room |
 | `question.py` | what kind of question this is |
 | `sealing.py` | when an opening position may be read |
@@ -72,6 +73,12 @@ them votes on what it found.
 Witnesses: `_gather_evidence` takes members and summoned witnesses together and treats them
 identically. They never reach `_run_phase`, `participating_members`, quorum, or the tally,
 and none is summoned on a `GENERAL_DELIBERATION` question.
+
+Availability is not attendance. `roster.witnesses` is who *could* be called;
+`roster.summoned_witnesses` is who was, and only the latter is ever invoked. A summons comes
+from policy (`summoned`, `auto_summon`), the CLI (`--summon`), or a member naming one in its
+assessment — validated against the available witnesses and capped by
+`limits.max_witness_calls`, because a summons spends someone else's context.
 
 Executors are a separate appointment, not a consequence of the witness one. The pool is
 `executor_candidates` — present and holding `patch-authoring`, seated or not — and
@@ -127,6 +134,27 @@ fails it is not attached at all, so it never reports as a missing member and nev
 a session. Nothing requires a particular provider; `AVFD_REQUIRED_MEMBERS` (`cli.py`) is the
 only way a member becomes compulsory.
 
+### Votes are cast on motions
+
+`motions.py` holds the register; identity is assigned there, never by a voter. Matching is
+textual after normalization and must stay that way — **never** ask a model whether two
+recommendations are equivalent, because a tally that depends on an unreproducible judgement
+is not a tally. `Position.motion_id` is stamped by the engine, and the vote for a round is
+taken from `Revision.motion_id`, not from the position object: a member amending a copy of
+its previous position carries the old id inside the copy, and honouring it votes the member
+for something it just argued against. `abstain` and `insufficient-evidence` carry no motion
+and stay out of the totals.
+
+### Termination is the engine's, not the members'
+
+`max_rounds` bounds the loop; nothing a member replies can add a round. `DeliberationLimits`
+(on the policy) is where round, witness-call, and reframe ceilings live — a policy may lower
+the caller's ceiling, never raise it. At the ceiling `_outcome(at_limit=True)` is
+deterministic: a motion that carried is reported with its dissent, anything else is referred
+to the Prime Minister, and `terminated_at_limit` marks the record. If you add a phase that
+can repeat, bound it there — an unbounded secondary loop outside `max_rounds` is the failure
+this section exists to prevent.
+
 ### The phase order is the protocol
 
 `consider()` runs: **sealed openings → framing → evidence → challenge → revision →
@@ -175,6 +203,11 @@ Three engine behaviours are intentional and easy to "fix" by mistake:
 - **A question closes only on unanimity among participating members** (`Docket.resolve`),
   the same standard as concluding the case. Whatever is still live at the end is marked
   `UNRESOLVED` and reported by name — never dropped.
+- **No vote without a seat.** `_finish` counts only members still on the roster, so
+  `set(recommendations) == set(participating_members)` holds by construction. A member that
+  answers one phase and fails the next leaves entirely — its earlier revision is not a vote,
+  a majority, or a dissent. The guard in `_finish` raises rather than papering over a
+  mismatch; do not soften it into a filter that hides one.
 - **One member, one vote.** `tally_votes` has no capability term. Execution capability buys
   relevance to a question, never weight in it — and no seat at all by itself.
 - **Evidence is not a vote.** A witness's artifacts carry exactly the weight a member's
@@ -194,6 +227,9 @@ Three engine behaviours are intentional and easy to "fix" by mistake:
   says it was not enforced, a room of one says nobody agreed with it, a fallback committee
   says it was the wrong room. When adding a control or a summary, ask what it would look
   like if it were never applied, and make the record say that.
+- **A new proceeding never opens over an old one.** `make_case_id` carries a random
+  suffix and `CaseStore(..., new=True)` refuses an existing directory. Silent reuse would
+  overwrite an audit trail, which is the one failure the record itself could not show.
 - **Old records must still load.** Every field added to `CommitteeRoster`, `FinalReport`, or
   `NoteProvenance` needs a default; tests load v0.1.0-era JSON directly, and any
   `.avfd/cases/` a user has kept must still open. The one deliberate break is v0.2.0 evidence, whose `claim` field
@@ -222,7 +258,9 @@ phrase into shared prompt copy fails that test for a reason unrelated to what yo
 
 New membership or counting rules belong in `tests/test_franchise.py`, appointment and
 witness rules in `tests/test_appointment.py`, protocol safeguards in `tests/test_sealing.py`
-and `tests/test_disputes.py`. All of them use anonymous members
+and `tests/test_disputes.py`. `tests/test_commissioning.py` holds the operational invariants
+— phantom votes, unsummoned witnesses, the round ceiling, case-id collisions, on-disk seal
+verification — and is the suite to run before a live sitting. All of them use anonymous members
 (`reasoner-1`, `coder-1`) so a rule cannot be satisfied by naming a provider.
 
 ## Docs

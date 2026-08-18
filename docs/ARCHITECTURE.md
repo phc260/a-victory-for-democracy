@@ -88,9 +88,15 @@ vote, outside the quorum arithmetic, whose absence is nobody's empty seat. See
 
 ### When the right room cannot sit
 
-If the preferred chamber cannot reach quorum, AVFD does not refuse the question and does
-not pretend. The franchise widens to the other chamber, and the session is marked
-`FALLBACK MEMBERSHIP` — in the terminal, on the outcome page, and in the context handed to
+A question whose chamber cannot reach quorum has an honest answer: this deployment holds
+nobody appointed to hear it. That answer is better than a committee of the wrong
+specialists, so widening the franchise is an authorisation rather than a reflex — policy
+must set `allow_fallback`, or the Prime Minister must pass `--allow-fallback`. Without it,
+no Committee is formed and the matter goes upward, where appointing a member or authorising
+the other chamber are both available and both visible.
+
+Where widening *is* authorised, AVFD does not pretend about it. The franchise widens to the
+other chamber, and the session is marked `FALLBACK MEMBERSHIP` — in the terminal, on the outcome page, and in the context handed to
 every member:
 
 ```text
@@ -199,6 +205,14 @@ evidence is stamped, attributed, and weighed exactly as a member's is — `_gath
 takes members and witnesses together and treats them identically. What a witness never does
 is appear in `participating_members`, in the quorum arithmetic, or in the tally. An absent
 witness is not an empty seat, because nothing was owed.
+
+**Available is not attending.** A witness costs real time and context, so the roster keeps
+`witnesses` (available to be called) apart from `summoned_witnesses` (called, and therefore
+invoked). Three things can summon one: the Prime Minister, a member naming it in its
+assessment — checked against the witnesses already available, since a summons spends
+somebody else's context and a member must not be able to spend it by inventing a name — or a
+policy that authorises automatic attendance. Ordinary proceedings invoke nobody they did not
+call.
 
 An **executor** is named and never invoked. AVFD writes to no repository, so the executor
 appointment resolves to a line in the Implementation Note telling a human who should do the
@@ -410,6 +424,35 @@ reporting no change is recorded as having changed; a member that reports a chang
 make is not. `Position.confidence` is itself derived — the mean of the claim confidences —
 so a position cannot report a confidence its own claims do not support.
 
+## What is being voted on
+
+A recommendation is prose, and prose is a bad ballot. *"Use generic marker-class
+validation"* and *"Adopt Implementation B with class-generic root validation"* are one
+decision written by two members, and counting them as two positions manufactures a split
+nobody holds.
+
+The wrong way to fix that is to ask a model whether two recommendations mean the same thing.
+It makes the tally depend on a judgement nobody voted on, and on a call that cannot be
+reproduced from the record — the two properties a count must not have. So the Committee does
+what a committee does: it puts a **motion**, and members vote on motions.
+
+`motions.py` keeps the register. Identity is assigned there, never by a voter, for the same
+reason claim ids and evidence attribution are: a member that could write its own motion
+identity could join a bloc it was not part of. Matching is textual after normalization —
+same wording, same motion — and everything else is moved as a new motion and voted on. That
+is deliberately blunt. A register that merged cleverly would be a register that merged
+wrongly, and the failure would be invisible in the record.
+
+Two details are load-bearing:
+
+- **The ballot belongs to the round, not to the position object.** A member revising by
+  amending a copy of its previous position carries that position's motion id inside the
+  copy. Honouring it would vote the member for a motion it has just argued against, so the
+  vote is taken from `Revision.motion_id` — what the member said *this* round.
+- **Abstention is not support.** `abstain` and `insufficient-evidence` carry no motion and
+  are left out of the totals. Counting them towards a threshold would let silence carry a
+  motion.
+
 ## Counting
 
 Status is counted from the members' final recommendations rather than asked for, so a
@@ -574,6 +617,28 @@ privileged over what a reader can check later.
 This does not make the Committee right. It makes it auditable, which is what software can
 honestly offer in place of being right.
 
+## Termination
+
+> After three rounds, the Prime Minister would like his red box back.
+
+`max_rounds` is a property of the loop, not a request in a prompt. The deliberation cannot
+run more times than the ceiling, and no reply — however firmly it holds that further
+deliberation is required — adds a round. `DeliberationLimits` on the policy carries it,
+along with `max_witness_calls` and `max_reframes`, so the ways a proceeding could grow
+sideways instead of forwards have somewhere to be bounded. A policy may lower the caller's
+ceiling and may not raise it.
+
+What happens *at* the ceiling is deterministic, because a rule applied at the moment a
+proceeding runs out of time is a rule that will be tested exactly when nobody is watching:
+
+```text
+a motion carried under the rule in force  →  that recommendation, with surviving dissent
+anything short of that                    →  unresolved, referred to the Prime Minister
+```
+
+Either way `terminated_at_limit` marks the record, the unresolved questions keep their names,
+and the positions survive the referral. A forced ending is reported as a forced ending.
+
 ## Constitutional principles
 
 1. **The matter must eventually be concluded.** Deliberation has a hard round limit (three
@@ -596,7 +661,10 @@ honestly offer in place of being right.
    position before committing its own, and the openings are kept.
 7. **The Committee says what it did not settle.** A disputed question that no evidence
    answered and no member closed is reported as unresolved, by name.
-8. **Open Government.** Every reason, exclusion, artifact, dissent, and unmet limit is on
+8. **Every proceeding ends.** The round ceiling is enforced by the engine, and the
+   disposition at the ceiling is deterministic: what carried is reported, what did not is
+   referred to the Prime Minister with its unresolved questions intact.
+9. **Open Government.** Every reason, exclusion, artifact, dissent, and unmet limit is on
    the record, and the parts that reflect badly on the result are on it too. Openness here
    is mechanical rather than discretionary — see [Open Government](#open-government).
 
@@ -605,7 +673,8 @@ honestly offer in place of being right.
 | Module | Responsibility |
 | --- | --- |
 | `franchise.py` | who is enfranchised for a question type |
-| `appointment.py` | who is permitted to sit, and what an agent is for one case |
+| `appointment.py` | who is permitted to sit, what an agent is for one case, and what a proceeding may spend |
+| `motions.py` | what is being voted on, and which votes are the same vote |
 | `voting.py` | decision rules, tallying, dissent |
 | `question.py` | reading a question type from a problem statement |
 | `sealing.py` | the ballot box for opening positions |

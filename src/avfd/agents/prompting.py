@@ -112,6 +112,41 @@ EVIDENCE_STANDARD = (
 )
 
 
+# What a vote is. Kept apart from the prose so two members who want the same thing
+# are one bloc however differently they explain themselves.
+MOTION_STANDING = (
+    "State your position as a MOTION: one short sentence naming the decision you are\n"
+    "for, in the form a committee would put to a vote. Your reasoning goes in the\n"
+    "recommendation and claims, not in the motion.\n"
+    "Votes are counted on motion identity, not on wording. Where another member has\n"
+    "already moved what you want, support it by its identifier rather than rewording\n"
+    "it — rewording is how a Committee that agrees reports itself as divided."
+)
+DISPOSITION_STANDING = (
+    "You may instead decline to vote for any motion: 'abstain' if you hold no view\n"
+    "you are prepared to have counted, 'insufficient-evidence' if nothing before the\n"
+    "Committee settles the matter. Neither is a failure, and neither is counted\n"
+    "towards any motion carrying."
+)
+
+
+def motions_block(context: CommitteeContext) -> str:
+    """The motions on the table, numbered. Absent from the opening round by design."""
+    if not context.motions:
+        return "MOTIONS BEFORE THE COMMITTEE\n\n(none moved yet)\n"
+    entries = "\n".join(
+        f"- {m.id}: {m.text}"
+        + (f"  [moved by {', '.join(context.roster.labels(m.moved_by))}]" if m.moved_by else "")
+        for m in context.motions
+    )
+    return (
+        "MOTIONS BEFORE THE COMMITTEE\n\n"
+        "Support one by its identifier, or move a new one. Supporting an existing\n"
+        "motion is not a concession — it is how agreement is recorded.\n\n"
+        f"{entries}\n"
+    )
+
+
 def _bullets(names: list[str]) -> str:
     return "\n".join(f"- {name}" for name in names) if names else "- None"
 
@@ -290,7 +325,7 @@ def _preamble(context: CommitteeContext) -> str:
 
 
 def proposal_prompt(context: CommitteeContext, problem: str) -> str:
-    return _preamble(context) + f'''\n{INDEPENDENCE}\n\n{FALSIFICATION}\n\nProblem:\n{problem}\n\nReturn: {{"recommendation": str, "claims": [{{"statement": str, "reasoning": str, "confidence": 0..1, "evidence": [str], "falsification": [str]}}], "assumptions": [str], "risks": [str], "uncertainties": [str]}}'''
+    return _preamble(context) + f'''\n{INDEPENDENCE}\n\n{MOTION_STANDING}\n\n{FALSIFICATION}\n\nProblem:\n{problem}\n\nReturn: {{"motion": str, "recommendation": str, "claims": [{{"statement": str, "reasoning": str, "confidence": 0..1, "evidence": [str], "falsification": [str]}}], "assumptions": [str], "risks": [str], "uncertainties": [str]}}'''
 
 
 def other_positions_block(positions: dict[str, Position], context: CommitteeContext) -> str:
@@ -341,7 +376,7 @@ def evidence_prompt(context: CommitteeContext, problem: str, positions: dict[str
 
 def challenge_prompt(context: CommitteeContext, problem: str, positions: dict[str, Position]) -> str:
     block = other_positions_block(positions, context)
-    return _preamble(context) + f'''\n{CROSS_EXAMINATION}\n\nProblem:\n{problem}\n\n{block}\n{docket_block(context)}\n{evidence_record_block(context)}\nChallenge material weaknesses, and argue the disputed questions by identifier. Where the evidence record settles a point, say so; where a position rests on something unverified, say that. Return: {{"challenges": [{{"target_agent": str, "target_claim": str, "objection": str, "severity": str, "evidence": [str]}}]}}'''
+    return _preamble(context) + f'''\n{CROSS_EXAMINATION}\n\nProblem:\n{problem}\n\n{block}\n{motions_block(context)}\n{docket_block(context)}\n{evidence_record_block(context)}\nChallenge material weaknesses, and argue the disputed questions by identifier. Where the evidence record settles a point, say so; where a position rests on something unverified, say that. Return: {{"challenges": [{{"target_agent": str, "target_claim": str, "objection": str, "severity": str, "evidence": [str]}}]}}'''
 
 
 REVISION_ACCOUNTING = (
@@ -353,12 +388,30 @@ REVISION_ACCOUNTING = (
 
 
 def revision_prompt(context: CommitteeContext, problem: str, own: Position, challenges: list[dict]) -> str:
-    return _preamble(context) + f'''\n{REVISION_STANDING}\n\n{REVISION_ACCOUNTING}\n\nProblem:\n{problem}\n\nYour prior position:\n{json.dumps(own.model_dump(), indent=2)}\n\nChallenges against it:\n{json.dumps(challenges, indent=2)}\n\n{docket_block(context)}\n{evidence_record_block(context)}\nRevise honestly. Evidence submitted since your last position is a legitimate reason to change it. Return: {{"position": {{"recommendation": str, "claims": [{{"statement": str, "reasoning": str, "confidence": 0..1, "evidence": [str], "falsification": [str]}}], "assumptions": [str], "risks": [str], "uncertainties": [str]}}, "concessions": [str], "unresolved_objections": [str], "change_reason": str, "prompted_by": [str]}}'''
+    return _preamble(context) + f'''\n{REVISION_STANDING}\n\n{REVISION_ACCOUNTING}\n\n{DISPOSITION_STANDING}\n\nProblem:\n{problem}\n\nYour prior position:\n{json.dumps(own.model_dump(), indent=2)}\n\nChallenges against it:\n{json.dumps(challenges, indent=2)}\n\n{motions_block(context)}\n{docket_block(context)}\n{evidence_record_block(context)}\nRevise honestly. Evidence submitted since your last position is a legitimate reason to change it.\n\nYour vote this round: set "motion_id" to the identifier of the motion you support, or leave it empty and set "motion" to move a new one. Set "disposition" to "support", "abstain", or "insufficient-evidence".\n\nReturn: {{"motion_id": str, "motion": str, "position": {{"recommendation": str, "disposition": str, "claims": [{{"statement": str, "reasoning": str, "confidence": 0..1, "evidence": [str], "falsification": [str]}}], "assumptions": [str], "risks": [str], "uncertainties": [str]}}, "concessions": [str], "unresolved_objections": [str], "change_reason": str, "prompted_by": [str]}}'''
+
+
+SUMMONS_STANDING = (
+    "You may call a witness. A witness is not a member: it produces artifacts and\n"
+    "holds no vote, and it costs real time and context to call, so name one only\n"
+    "where an artifact it could produce would actually move the Committee.\n"
+    "Name it exactly as listed above. Anything else is disregarded."
+)
 
 
 def assess_prompt(context: CommitteeContext, problem: str, revisions: dict[str, Revision]) -> str:
     data = {k: v.model_dump() for k, v in revisions.items()}
-    return _preamble(context) + f'''\nProblem:\n{problem}\n\nRevised positions:\n{json.dumps(data, indent=2)}\n\n{docket_block(context)}\n{evidence_record_block(context)}\nDecide whether deliberation can conclude. If a disputed question is still open and evidence could settle it, another round is preferable to concluding.\n\nList the identifiers of the disputed questions you consider settled. A question is closed only when every participating member names it, so name a question only where the answer is genuinely established — not merely where you have stopped arguing about it.\n\nStatus may be UNANIMOUS_RECOMMENDATION, SPLIT_RECOMMENDATION, INSUFFICIENT_EVIDENCE, REFERRED_TO_PRIME_MINISTER, or null if another round is needed. Return: {{"ready_to_conclude": bool, "status": str|null, "rationale": str, "resolved_questions": [str]}}'''
+    rounds_left = max(0, context.roster.max_rounds - context.round) if context.roster.max_rounds else None
+    ceiling = (
+        f"\nThis is round {context.round} of {context.roster.max_rounds}. "
+        + (
+            "There will be no further round: the Committee concludes on what it now holds.\n"
+            if rounds_left == 0 else
+            f"Rounds remaining after this one: {rounds_left}.\n"
+        )
+        if context.roster.max_rounds else ""
+    )
+    return _preamble(context) + f'''\nProblem:\n{problem}\n\nRevised positions:\n{json.dumps(data, indent=2)}\n\n{motions_block(context)}\n{docket_block(context)}\n{evidence_record_block(context)}{ceiling}\nDecide whether deliberation can conclude. If a disputed question is still open and evidence could settle it, another round is preferable to concluding.\n\nList the identifiers of the disputed questions you consider settled. A question is closed only when every participating member names it, so name a question only where the answer is genuinely established — not merely where you have stopped arguing about it.\n\n{SUMMONS_STANDING}\n\nStatus may be UNANIMOUS_RECOMMENDATION, SPLIT_RECOMMENDATION, INSUFFICIENT_EVIDENCE, REFERRED_TO_PRIME_MINISTER, or null if another round is needed. Return: {{"ready_to_conclude": bool, "status": str|null, "rationale": str, "resolved_questions": [str], "summon": [str]}}'''
 
 
 NOTE_RULES = """An Implementation Note is advisory. It records what the Committee agreed, for a human to act on.\nIt does not authorize you or AVFD to edit any repository.\nWrite concrete, checkable items. Do not invent agreement the Committee never reached.\n"""

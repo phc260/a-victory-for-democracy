@@ -110,6 +110,28 @@ class Appointment(StrEnum):
     EXECUTOR = "Executor"
 
 
+class MembershipEventKind(StrEnum):
+    """What happened to an agent's standing during a proceeding."""
+    SEATED = "seated"
+    WITHDRAWN = "withdrawn"
+    SUMMONED = "summoned"
+
+
+class MembershipEvent(BaseModel):
+    """One change in who was taking part, and when.
+
+    A member that fails mid-case leaves the final roster, which is correct and would
+    otherwise be unreconstructable: the record would show a Committee that never
+    existed at the start. The event says what happened, in which phase, and why.
+    """
+    member: str
+    event: MembershipEventKind
+    round: int = 0
+    phase: str = ""
+    reason: str = ""
+    at: str = ""
+
+
 class CommitteeRole(StrEnum):
     """The hat an agent wears for one invocation. Not a permanent classification."""
     VOTING_MEMBER = "Voting Committee Member"
@@ -141,6 +163,9 @@ class CommitteeRoster(BaseModel):
     participating_members: list[str] = []
     unavailable_members: list[str] = []
     minimum_quorum: int
+    # The hard round ceiling for this proceeding, so every member can be told how
+    # much deliberation is left. 0 means it was not recorded (older records).
+    max_rounds: int = 0
     # id -> human label, supplied by the adapters so the protocol names no provider.
     display_names: dict[str, str] = {}
 
@@ -161,6 +186,10 @@ class CommitteeRoster(BaseModel):
     # execution environment, and not seated — whether the question did not enfranchise
     # them or policy did not appoint them. Defaulted, so older records load unchanged.
     witnesses: list[str] = []
+    # Witnesses actually called. Being available to be summoned is not being
+    # summoned: a witness in this list has been asked to attend and will be invoked;
+    # one merely in `witnesses` costs nothing.
+    summoned_witnesses: list[str] = []
     # Members seated against standing policy, by explicit appointment.
     appointed_members: list[str] = []
     # Every agent present and able to author a patch, whether or not it sat and
@@ -258,6 +287,31 @@ class CommitteeRoster(BaseModel):
 
     def labels(self, members: list[str]) -> list[str]:
         return [self.label(m) for m in members]
+
+
+class Disposition(StrEnum):
+    """How a member has disposed of the question before it.
+
+    Kept apart from *which* motion it supports: a member may be for a motion, decline
+    to vote on any, or hold that nothing before the Committee settles the matter.
+    """
+    SUPPORT = "support"
+    ABSTAIN = "abstain"
+    INSUFFICIENT_EVIDENCE = "insufficient-evidence"
+
+
+class Motion(BaseModel):
+    """One proposition the Committee may vote on.
+
+    `id` is assigned by the register, never by a member: identity is the one thing a
+    voter must not be able to write for itself. `text` is the motion as moved — the
+    canonical short form, distinct from the prose each supporter uses to explain why.
+    """
+    id: str = ""
+    text: str
+    moved_by: list[str] = []
+    supported_by: list[str] = []
+    round_moved: int = 0
 
 
 class EvidenceKind(StrEnum):
@@ -397,6 +451,9 @@ class CommitteeContext(BaseModel):
     # Empty during the opening round, by construction: disagreement cannot be named
     # before anyone has committed a position.
     disputed_questions: list[DisputedQuestion] = []
+    # The motions on the table, numbered. Also empty during the opening round: a
+    # member cannot join a bloc before anyone has moved anything.
+    motions: list[Motion] = []
 
     @property
     def question_type(self) -> QuestionType:
@@ -426,7 +483,19 @@ class Claim(BaseModel):
 
 
 class Position(BaseModel):
+    """One member's answer, and the motion it votes for.
+
+    `recommendation` is prose and stays prose — it is the member's own account of
+    what it wants and why, preserved verbatim. What is *counted* is `motion_id`,
+    assigned by the register, so two members who mean the same thing are one bloc
+    however differently they write, and no tally depends on reading prose.
+    """
     recommendation: str
+    # The motion this position votes for. `motion` is the short canonical form the
+    # member moves or joins; `motion_id` is stamped by the engine from the register.
+    motion: str = ""
+    motion_id: str = ""
+    disposition: Disposition = Disposition.SUPPORT
     claims: list[Claim] = []
     assumptions: list[str] = []
     risks: list[str] = []
@@ -465,6 +534,12 @@ class Challenge(BaseModel):
 class Revision(BaseModel):
     agent: str
     position: Position
+    # The vote this round, kept on the revision rather than read out of the position.
+    # A member amending a copy of its previous position carries that position's
+    # motion id inside the copy; taking the vote from the reply keeps a stale
+    # identifier from voting the member for something it no longer holds.
+    motion_id: str = ""
+    motion: str = ""
     concessions: list[str] = []
     unresolved_objections: list[str] = []
     # Why the position moved, and which artifacts moved it. Whether it moved at all
@@ -475,6 +550,10 @@ class Revision(BaseModel):
 
 class Assessment(BaseModel):
     agent: str
+    # Witnesses this member wishes to call before the next round. A request, not an
+    # instruction: the engine seats nobody, checks the name against the witnesses
+    # already available to the case, and applies whatever ceiling policy set.
+    summon: list[str] = []
     status: TerminalStatus | None = None
     ready_to_conclude: bool = False
     rationale: str
@@ -484,12 +563,27 @@ class Assessment(BaseModel):
     resolved_questions: list[str] = []
 
 
+class Ballot(BaseModel):
+    """One member's vote: which motion, on what disposition, and why.
+
+    The identity that is counted is `motion_id`. The prose is carried alongside it so
+    the reasoning survives the count instead of defining it.
+    """
+    motion_id: str = ""
+    recommendation: str = ""
+    disposition: Disposition = Disposition.SUPPORT
+
+
 class VoteTally(BaseModel):
-    """How the participating members' final recommendations fell.
+    """How the participating members' final votes fell.
 
     Every seated member carries one vote. An execution environment buys relevance,
     not weight. Dissent is recorded, not resolved: a member is never asked to
     abandon its position so the Committee can present a tidier result.
+
+    Blocs are formed on motion identity, so two members who wrote the same decision
+    differently are one bloc, and prose disagreement that is not disagreement does
+    not appear as a split.
     """
     majority_members: list[str] = []
     dissenting_members: list[str] = []
@@ -497,6 +591,14 @@ class VoteTally(BaseModel):
     dissenting_recommendations: dict[str, str] = {}
     unanimous: bool = False
     decision_rule: str = "strict majority"
+
+    # --- motions and abstentions (v0.5.0), all defaulted so older records load ---
+    majority_motion: str = ""
+    dissenting_motions: dict[str, str] = {}
+    motions: list[str] = []
+    # Members that voted for no motion, and how each disposed of the question.
+    abstaining_members: list[str] = []
+    abstentions: dict[str, Disposition] = {}
 
 
 class FinalReport(BaseModel):
@@ -527,6 +629,16 @@ class FinalReport(BaseModel):
     unfalsifiable_claims: list[str] = []
     # Mean stated confidence of the members behind the reported recommendation.
     confidence: float = 0.0
+
+    # --- audit and termination (v0.5.0), all defaulted so older records load ---
+    # The Committee as it was formed, kept beside `committee` as it ended, so a
+    # member that left mid-proceeding is visible rather than merely missing.
+    initial_committee: CommitteeRoster | None = None
+    membership_events: list[MembershipEvent] = []
+    # The motions before the Committee, and what became of them.
+    motions: list[Motion] = []
+    # True when the round ceiling ended the proceeding rather than the members did.
+    terminated_at_limit: bool = False
 
     @property
     def unresolved_questions(self) -> list[DisputedQuestion]:
