@@ -234,6 +234,14 @@ Three engine behaviours are intentional and easy to "fix" by mistake:
   says it was not enforced, a room of one says nobody agreed with it, a fallback committee
   says it was the wrong room. When adding a control or a summary, ask what it would look
   like if it were never applied, and make the record say that.
+- **A collapsed sitting still leaves a record.** `MembershipJournal` (`storage.py`) flushes
+  `membership.json` on every seating, summons, and withdrawal, so a case that loses quorum
+  mid-deliberation still says who left, in which round and phase, and what was raised —
+  `_finish`, which files the events with the report, is never reached. `_run_phase` journals
+  the withdrawal *before* re-checking quorum for exactly this reason; do not reorder it.
+  `QuorumError` carries the failing exception via `describe_failure`, plus `case_id` and
+  `case_path`. `case.json` is the Committee as convened and is never rewritten; the journal
+  is what says what it became.
 - **A new proceeding never opens over an old one.** `make_case_id` carries a random
   suffix and `CaseStore(..., new=True)` refuses an existing directory. Silent reuse would
   overwrite an audit trail, which is the one failure the record itself could not show.

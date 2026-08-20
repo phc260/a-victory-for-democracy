@@ -62,3 +62,55 @@ class CaseStore:
         elif isinstance(data, dict):
             data = {k: (v.model_dump(mode="json") if isinstance(v, BaseModel) else v) for k, v in data.items()}
         p.write_text(json.dumps(data, indent=2, default=str) + "\n", encoding="utf-8")
+
+
+class MembershipJournal:
+    """Who is on the Committee, and every change in that, written as it happens.
+
+    A proceeding that reaches its report can afford to file its membership history
+    with the report. A proceeding that collapses cannot: `_finish` is never reached,
+    and the one thing the record then has to explain — who left, in which round and
+    phase, and what the adapter actually raised — would exist only in the memory of a
+    process that is about to raise. So each event is flushed as it is appended.
+
+    Flushed with it is the roster *as it now stands*. `case.json` records the
+    Committee as it was convened, which is a historical fact and must not be edited;
+    without a second, current record an interrupted case reads forever as though
+    everyone were still in the room.
+    """
+
+    def __init__(self, store: "CaseStore", roster, *, case_id: str = "", relative: str = "membership.json"):
+        self.store = store
+        self.roster = roster
+        self.case_id = case_id
+        self.relative = relative
+        self.events: list = []
+
+    @property
+    def path(self) -> Path:
+        """The directory an operator should read after an interrupted sitting."""
+        return self.store.path
+
+    def append(self, event) -> None:
+        self.events.append(event)
+        self.flush()
+
+    def extend(self, events) -> None:
+        self.events.extend(events)
+        self.flush()
+
+    def flush(self) -> None:
+        self.store.write(self.relative, {
+            "case_id": self.case_id,
+            "updated": utc_now_iso(),
+            # The roster is held by reference and mutated by the engine as members
+            # withdraw, so this is the membership as of the event just recorded.
+            "roster": self.roster.model_dump(mode="json"),
+            "events": [e.model_dump(mode="json") for e in self.events],
+        })
+
+    def __iter__(self):
+        return iter(self.events)
+
+    def __len__(self) -> int:
+        return len(self.events)

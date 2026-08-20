@@ -525,9 +525,10 @@ recommendation rests on claims of that kind.
 
 ```text
 .avfd/cases/<case-id>/
-├── case.json                  # problem, question type, roster, witnesses, policy, limits
-│                              # (`report.json` carries the initial roster and the
-│                              #  membership events, so a mid-case departure is visible)
+├── case.json                  # problem, question type, roster, witnesses, policy, limits,
+│                              # as the Committee was convened; never rewritten
+├── membership.json            # who is on the Committee *now*, and every seating, summons,
+│                              # and withdrawal that got it there — written as it happens
 ├── opening-positions.json     # what each member thought before it heard anyone, with digests
 ├── round-01/
 │   ├── proposals.json
@@ -546,6 +547,18 @@ recommendation rests on claims of that kind.
 
 `opening-positions.json` carries a SHA-256 digest of each sealed position, taken the moment
 it was committed. `report.json` reports `opening_intact: false` if one no longer matches.
+
+`membership.json` is the one file written *during* a sitting rather than at the end of one.
+If a member's adapter fails and the Committee loses quorum, there is no report — so this is
+where to look: it names who left, in which round and phase, what the adapter raised, and
+when. The terminal says the same thing and prints the case directory:
+
+```text
+Committee quorum lost during deliberation (codex failed during revision: RuntimeError:
+Command timed out: codex): 1/2 remaining
+The proceeding stopped here. Record: /path/.avfd/cases/<case-id> (see membership.json for
+who left, when, and why)
+```
 
 `outcome.html` is written after every case and its path is printed. Open it when the
 terminal output is long — it shows who agreed, who dissented, what was left unsettled, and
@@ -745,6 +758,7 @@ What that commits the machinery to, and what enforces it:
 | claims nobody could say how to refute | `unfalsifiable_claims`, counted rather than suppressed |
 | when the room was not the right room, or was a room of one | `FALLBACK MEMBERSHIP`, `DEGRADED`, `SOLE MEMBER` — in the terminal, on the page, and in the prompt handed to the member writing under it |
 | a limit that was declared but not applied | `token_budget_enforced: false`, stated in as many words |
+| why a sitting stopped without reaching a report | `membership.json`, flushed on every membership change, and the failing exception carried in the `QuorumError` |
 
 Two habits follow from this, and both are in the tests. Anything an agent wrote is escaped
 before printing, so no part of it is silently eaten on the way to your terminal. And nothing

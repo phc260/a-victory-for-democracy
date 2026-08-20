@@ -35,12 +35,39 @@ from avfd.models import (
     VoteTally,
 )
 from avfd.sealing import SealedProposals
-from avfd.storage import CaseStore, make_case_id, utc_now_iso
+from avfd.storage import CaseStore, MembershipJournal, make_case_id, utc_now_iso
 from avfd.voting import DEFAULT_RULE, DecisionRule, status_for, tally_votes
 
 
 class QuorumError(RuntimeError):
-    pass
+    """The Committee can no longer sit.
+
+    Carries where the proceeding's record is, when there is one. A sitting that
+    collapses mid-deliberation has already written openings, evidence and a
+    membership journal; an operator told only that quorum was lost has no way to
+    find them.
+    """
+
+    def __init__(self, message: str, *, case_id: str = "", case_path: Path | None = None):
+        super().__init__(message)
+        self.case_id = case_id
+        self.case_path = case_path
+
+
+def describe_failure(error: BaseException, limit: int = 300) -> str:
+    """A one-line account of an adapter failure, fit for a terminal and a case file.
+
+    The exception type is kept because it is the part that says *which* way the
+    adapter failed — a timeout, a non-zero exit, and a reply that would not parse are
+    three different bugs and read identically once the type is dropped. The text is
+    flattened and cut because the rest of it is frequently a provider's entire
+    response, which buries the diagnosis it is supposed to deliver. The limit is on
+    that text alone — the type is never cut.
+    """
+    detail = " ".join(str(error).split())
+    if len(detail) > limit:
+        detail = detail[:limit].rstrip() + "…"
+    return f"{type(error).__name__}: {detail}" if detail else type(error).__name__
 
 
 class Committee:
@@ -163,7 +190,7 @@ class Committee:
         *,
         phase: str = "",
         round_no: int = 0,
-        events: list[MembershipEvent] | None = None,
+        journal: MembershipJournal | None = None,
     ):
         """Run one phase across the seated members, tolerating individual failures.
 
@@ -174,6 +201,11 @@ class Committee:
         Leaving is total. A member that answered an earlier phase and failed this one
         keeps nothing from the earlier answer: it is off the roster, and everything
         counted at the end is counted from the roster.
+
+        The withdrawal is journalled — and so written to disk — *before* quorum is
+        re-checked, because the case that most needs the account of why a member left
+        is the one where its leaving ends the proceeding. Filing it afterwards would
+        file it never.
         """
         results = await asyncio.gather(*calls, return_exceptions=True)
         survivors, outputs, lost = [], [], []
@@ -190,20 +222,29 @@ class Committee:
                     roster.participating_members.remove(agent.name)
                 if agent.name not in roster.unavailable_members:
                     roster.unavailable_members.append(agent.name)
-                if events is not None:
-                    events.append(MembershipEvent(
+                if journal is not None:
+                    journal.append(MembershipEvent(
                         member=agent.name,
                         event=MembershipEventKind.WITHDRAWN,
                         round=round_no,
                         phase=phase,
-                        reason=f"{type(error).__name__}: {error}"[:300],
+                        reason=describe_failure(error),
                         at=utc_now_iso(),
                     ))
             if not roster.has_quorum:
-                names = ", ".join(a.name for a, _ in lost)
+                # What actually failed, not merely who. "codex failed" tells an
+                # operator nothing they can act on; the exception the adapter raised
+                # is the whole diagnosis, and it is already in hand here.
+                failures = "; ".join(
+                    f"{agent.name} failed during {phase or 'deliberation'}: "
+                    f"{describe_failure(error, limit=200)}"
+                    for agent, error in lost
+                )
                 raise QuorumError(
-                    f"Committee quorum lost during deliberation ({names} failed): "
-                    f"{len(roster.participating_members)}/{roster.minimum_quorum} remaining"
+                    f"Committee quorum lost during deliberation ({failures}): "
+                    f"{len(roster.participating_members)}/{roster.minimum_quorum} remaining",
+                    case_id=journal.case_id if journal else "",
+                    case_path=journal.path if journal else None,
                 )
         return survivors, outputs
 
@@ -341,7 +382,7 @@ class Committee:
         assessments: list,
         roster: CommitteeRoster,
         available: list[Agent],
-        events: list[MembershipEvent],
+        journal: MembershipJournal,
         round_no: int,
         *,
         called: int,
@@ -366,7 +407,7 @@ class Committee:
                     continue
                 roster.summoned_witnesses.append(name)
                 newly += 1
-                events.append(MembershipEvent(
+                journal.append(MembershipEvent(
                     member=name,
                     event=MembershipEventKind.SUMMONED,
                     round=round_no,
@@ -402,22 +443,12 @@ class Committee:
         # The Committee as it was formed. Kept beside the roster the case ends with,
         # which the engine edits as members withdraw.
         initial_roster = roster.model_copy(deep=True)
-        events: list[MembershipEvent] = [
-            MembershipEvent(
-                member=name, event=MembershipEventKind.SEATED, phase="convening", at=utc_now_iso(),
-            )
-            for name in roster.participating_members
-        ] + [
-            MembershipEvent(
-                member=name, event=MembershipEventKind.SUMMONED, phase="convening",
-                reason="summoned before the proceeding opened", at=utc_now_iso(),
-            )
-            for name in roster.summoned_witnesses
-        ]
         witness_calls = 0
 
         case_id = make_case_id()
         store = CaseStore(self.root, case_id, new=True)
+        # The Committee as convened. Historical, and never rewritten: what the roster
+        # became is `membership.json`'s to say, and what it ended as is the report's.
         store.write("case.json", {
             "case_id": case_id,
             "problem": problem,
@@ -430,6 +461,23 @@ class Committee:
             "decision_rule": self.decision_rule.name,
             "policy": self.policy.summary(),
         })
+
+        # Opened here, before a single member is asked anything, so that every change
+        # in who is in the room reaches the disk as it happens rather than at the end
+        # — an end a collapsed proceeding never reaches.
+        journal = MembershipJournal(store, roster, case_id=case_id)
+        journal.extend([
+            MembershipEvent(
+                member=name, event=MembershipEventKind.SEATED, phase="convening", at=utc_now_iso(),
+            )
+            for name in roster.participating_members
+        ] + [
+            MembershipEvent(
+                member=name, event=MembershipEventKind.SUMMONED, phase="convening",
+                reason="summoned before the proceeding opened", at=utc_now_iso(),
+            )
+            for name in roster.summoned_witnesses
+        ])
 
         record: list[Evidence] = []
         docket = Docket()
@@ -459,7 +507,7 @@ class Committee:
         opening = SealedProposals(expected=[a.name for a in agents])
         agents, proposals = await self._run_phase(
             agents, [a.propose(contexts[a.name], problem) for a in agents], roster,
-            phase="opening", round_no=0, events=events,
+            phase="opening", round_no=0, journal=journal,
         )
         for agent, position in zip(agents, proposals):
             # The motion each member moves is entered here, in roster order, so two
@@ -498,7 +546,7 @@ class Committee:
             contexts = contexts_for(round_no)
             agents, challenge_sets = await self._run_phase(
                 agents, [a.challenge(contexts[a.name], problem, positions) for a in agents], roster,
-                phase="challenge", round_no=round_no, events=events,
+                phase="challenge", round_no=round_no, journal=journal,
             )
             challenges = [c for group in challenge_sets for c in group]
             store.write(f"{round_dir}/challenges.json", [c.model_dump(mode="json") for c in challenges])
@@ -511,7 +559,7 @@ class Committee:
                     for a in agents
                 ],
                 roster,
-                phase="revision", round_no=round_no, events=events,
+                phase="revision", round_no=round_no, journal=journal,
             )
             revisions = {
                 r.agent: r.model_copy(update={"position": stamp_motion(
@@ -545,7 +593,7 @@ class Committee:
             # --- 4. is it settled? -------------------------------------------
             agents, assessments_list = await self._run_phase(
                 agents, [a.assess(contexts[a.name], problem, revisions) for a in agents], roster,
-                phase="assessment", round_no=round_no, events=events,
+                phase="assessment", round_no=round_no, journal=journal,
             )
             assessments = {a.agent: a for a in assessments_list}
             store.write(f"{round_dir}/assessments.json", assessments)
@@ -554,7 +602,7 @@ class Committee:
             # already available to this case, only once, and only within whatever
             # ceiling the policy set on witness calls.
             witness_calls += self._summon_witnesses(
-                assessments_list, roster, summoned, events, round_no, called=witness_calls
+                assessments_list, roster, summoned, journal, round_no, called=witness_calls
             )
 
             # A question closes only when every participating member says it has.
@@ -571,7 +619,7 @@ class Committee:
                 return self._finish(
                     store, case_id, problem, agents, round_no, declared,
                     revisions, assessments, roster, record, opening, docket, changes,
-                    events=events, initial_roster=initial_roster, register=register,
+                    events=journal, initial_roster=initial_roster, register=register,
                 )
 
             positions = {name: rev.position for name, rev in revisions.items()}
@@ -586,7 +634,7 @@ class Committee:
             store, case_id, problem, agents, self.max_rounds,
             TerminalStatus.REFERRED_TO_PRIME_MINISTER, last_revisions, last_assessments,
             roster, record, opening, docket, changes,
-            events=events, initial_roster=initial_roster, register=register,
+            events=journal, initial_roster=initial_roster, register=register,
             at_limit=True,
         )
 

@@ -610,6 +610,22 @@ with.
 an applied one is exactly the failure mode this section exists to prevent, and it is worth
 re-reading whenever a new control is added.
 
+**A proceeding that collapses is the one that most needs a record.** The tempting place to
+write the history of a case is at the end, with the report — and a sitting that loses quorum
+mid-deliberation never reaches the end, so writing it there writes it never. Membership is
+therefore journalled as it happens: `MembershipJournal` (`storage.py`) flushes
+`membership.json` on every seating, summons, and withdrawal, carrying the roster *as it now
+stands* beside the events that got it there. `case.json` keeps the Committee as convened and
+is never rewritten, so the two together answer both "who was called" and "who was left" —
+where `case.json` alone would show an interrupted case as a full room forever.
+
+The same principle governs the exception. `QuorumError` carries what the adapter actually
+raised, in which phase, and where the record is, because "codex failed" is a fact an operator
+can do nothing with: a timeout, a non-zero exit, and a reply that would not parse are three
+different bugs and read identically once the adapter's own words are dropped. The provider's
+text is flattened and truncated with a mark (`describe_failure`), since the alternative to
+an unhelpful diagnostic is not an entire model response pasted into a terminal.
+
 The whole of a case is on disk as JSON under `.avfd/cases/<id>/`, phase by phase and round
 by round, with `outcome.html` rendered from the same data. Nothing in the terminal is
 privileged over what a reader can check later.

@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- **A sitting that collapses now explains itself.** A member whose adapter failed took the
+  diagnosis with it: `QuorumError` reported only *who* failed, and the `MembershipEvent`
+  holding the exception died in memory because `_finish` — which files the events with the
+  report — is never reached. The error now names the phase and carries the exception type
+  and message (`describe_failure`, flattened and truncated with a mark), and points at the
+  case directory.
+- **`membership.json`.** New `MembershipJournal` (`storage.py`) flushes every seating,
+  summons, and withdrawal to disk as it happens, together with the roster as it then stands.
+  A case that stops mid-deliberation now says which member left, in which round and phase,
+  what was raised, and when. `case.json` still records the Committee as convened and is
+  still never rewritten; the journal is what says what it became.
+- **The failure this was written from, named.** A coding agent's round-one revision call
+  did not answer within `run_command`'s 600s ceiling, and surfaced as
+  `RuntimeError: Command timed out: <command>` — reproduced from the case record, and
+  again at twice the ceiling from the repository the sitting was about. The ceiling
+  itself is unchanged: how long a sitting may cost is an operator's decision, not a bug.
+
 ## v0.5.0 — Commissioning
 
 The architecture is frozen; this pass makes it safe to run. Each item closes a failure

@@ -11,7 +11,7 @@ import json
 import pytest
 
 from avfd.appointment import CommitteePolicy, DeliberationLimits
-from avfd.engine import Committee
+from avfd.engine import Committee, QuorumError, describe_failure
 from avfd.models import Disposition, Position, QuestionType, TerminalStatus
 from avfd.motions import MotionRegister
 from avfd.storage import CaseExists, CaseStore, case_path, make_case_id
@@ -117,6 +117,8 @@ class Deserter(FakeAgent):
         self.revised = False
 
     async def revise(self, context, problem, own, challenges):
+        if self.fail_in == "revise":
+            raise ValueError("Agent did not return valid JSON")
         self.revised = True
         return await super().revise(context, problem, own, challenges)
 
@@ -372,3 +374,175 @@ def test_the_box_will_not_close_over_a_missing_opening():
         box.commit()
     box.commit(present=["a"])  # b withdrew during the opening phase
     assert box.absent == ["b"]
+
+
+# --- G. a sitting that collapses still explains itself ------------------------
+#
+# The failure this section was written from: a two-member engineering committee got
+# as far as `round-01/challenges.json`, then stopped with "Committee quorum lost
+# during deliberation (codex failed): 1/2 remaining". Everything an operator needed
+# — which phase, which exception, what it said — was in hand at the moment the
+# QuorumError was raised, and was thrown away with it. Nothing on disk recorded that
+# a member had left at all.
+
+def membership_of(root, case_id) -> dict:
+    """The membership record as an operator finds it after an interrupted sitting."""
+    return json.loads((case_path(root, case_id) / "membership.json").read_text())
+
+
+@pytest.mark.asyncio
+async def test_a_revision_failure_costs_a_seat_without_ending_the_sitting(tmp_path):
+    """Quorum survives, so the Committee does. The member that failed does not vote."""
+    deserter = Deserter("c", "Adopt Y", fail_in="revise")
+    agents = [FakeAgent("a", "Adopt X"), FakeAgent("b", "Adopt X"), deserter]
+
+    report = await Committee(agents, root=tmp_path).consider("problem")
+
+    assert deserter.revised is False, "it never got a revision out"
+    assert "c" in report.opening_positions, "but it did open, and that stands"
+    assert set(report.recommendations) == {"a", "b"}, "an opening is not a vote"
+    assert "c" not in report.tally.majority_members
+    assert "c" not in report.tally.dissenting_members
+
+    withdrawn = [e for e in report.membership_events if e.event == "withdrawn"]
+    assert [(e.member, e.round, e.phase) for e in withdrawn] == [("c", 1, "revision")]
+    assert withdrawn[0].reason == "ValueError: Agent did not return valid JSON"
+
+
+@pytest.mark.asyncio
+async def test_a_revision_failure_that_costs_quorum_names_what_actually_failed(tmp_path):
+    """The reproduction, in miniature: two members, quorum two, one dies revising.
+
+    The exception type and message are the whole diagnosis — a timeout, a non-zero
+    exit and an unparseable reply are three different bugs and read identically once
+    the adapter's own words are dropped.
+    """
+    agents = [FakeAgent("claude", "Adopt X"), Deserter("codex", "Adopt Y", fail_in="revise")]
+
+    with pytest.raises(QuorumError) as caught:
+        await Committee(agents, root=tmp_path, min_quorum=2).consider("problem")
+
+    message = str(caught.value)
+    assert "codex failed during revision" in message
+    assert "ValueError: Agent did not return valid JSON" in message
+    assert "1/2 remaining" in message
+
+
+@pytest.mark.asyncio
+async def test_a_collapsed_sitting_leaves_the_withdrawal_on_disk(tmp_path):
+    """`_finish` is never reached, so the record cannot wait for it."""
+    agents = [FakeAgent("claude", "Adopt X"), Deserter("codex", "Adopt Y", fail_in="revise")]
+
+    with pytest.raises(QuorumError) as caught:
+        await Committee(agents, root=tmp_path, min_quorum=2).consider("problem")
+
+    case_id = caught.value.case_id
+    assert case_id, "the operator is told which case to read"
+    assert caught.value.case_path == case_path(tmp_path, case_id)
+
+    record = membership_of(tmp_path, case_id)
+    withdrawn = [e for e in record["events"] if e["event"] == "withdrawn"]
+    assert [e["member"] for e in withdrawn] == ["codex"]
+    assert withdrawn[0]["round"] == 1
+    assert withdrawn[0]["phase"] == "revision"
+    assert withdrawn[0]["reason"] == "ValueError: Agent did not return valid JSON"
+    assert withdrawn[0]["at"], "and when"
+
+    assert not (case_path(tmp_path, case_id) / "report.json").exists(), "no report was reached"
+
+
+@pytest.mark.asyncio
+async def test_an_interrupted_case_does_not_read_as_a_full_committee(tmp_path):
+    """`case.json` is the Committee as convened. Something has to say what it became."""
+    agents = [FakeAgent("claude", "Adopt X"), Deserter("codex", "Adopt Y", fail_in="revise")]
+
+    with pytest.raises(QuorumError) as caught:
+        await Committee(agents, root=tmp_path, min_quorum=2).consider("problem")
+
+    convened = json.loads((case_path(tmp_path, caught.value.case_id) / "case.json").read_text())
+    assert convened["committee"]["participating_members"] == ["claude", "codex"], "history, unedited"
+
+    now = membership_of(tmp_path, caught.value.case_id)["roster"]
+    assert now["participating_members"] == ["claude"]
+    assert "codex" in now["unavailable_members"]
+
+
+@pytest.mark.asyncio
+async def test_the_membership_record_is_written_before_anyone_is_asked_anything(tmp_path):
+    """A sitting that dies in the opening phase is still a sitting that convened."""
+    class DeadOnArrival(FakeAgent):
+        async def propose(self, context, problem):
+            raise RuntimeError("codex exited 1: stream error")
+
+    agents = [FakeAgent("claude", "Adopt X"), DeadOnArrival("codex", "Adopt Y")]
+
+    with pytest.raises(QuorumError) as caught:
+        await Committee(agents, root=tmp_path, min_quorum=2).consider("problem")
+
+    record = membership_of(tmp_path, caught.value.case_id)
+    assert [(e["member"], e["event"]) for e in record["events"]] == [
+        ("claude", "seated"), ("codex", "seated"), ("codex", "withdrawn"),
+    ]
+    assert record["events"][-1]["phase"] == "opening" and record["events"][-1]["round"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_successful_sitting_leaves_the_same_record(tmp_path):
+    """The journal is not a failure path bolted on; it is the membership record."""
+    report = await Committee([FakeAgent("a", "X"), FakeAgent("b", "X")], root=tmp_path).consider("problem")
+
+    record = membership_of(tmp_path, report.case_id)
+    assert record["case_id"] == report.case_id
+    assert record["roster"]["participating_members"] == ["a", "b"]
+    assert [(e["member"], e["event"]) for e in record["events"]] == [("a", "seated"), ("b", "seated")]
+
+
+def test_a_provider_that_answers_with_an_essay_does_not_become_the_diagnostic():
+    """Truncated, flattened, and marked as truncated — never silently cut."""
+    blob = RuntimeError("codex exited 1: " + "provider prose. " * 500)
+    described = describe_failure(blob, limit=200)
+
+    assert described.startswith("RuntimeError: codex exited 1: provider prose.")
+    # The cap is on the provider's text; the exception type is ours and always kept.
+    assert len(described) - len("RuntimeError: ") <= 201, "the cap holds"
+    assert described.endswith("…"), "and says it was cut"
+
+    multiline = describe_failure(ValueError("first line\n  second line"))
+    assert multiline == "ValueError: first line second line", "one line, for one terminal line"
+    assert describe_failure(RuntimeError()) == "RuntimeError", "no trailing colon over nothing"
+
+
+@pytest.mark.asyncio
+async def test_a_command_that_never_answers_is_killed_and_named():
+    """The failure the Les Cloches sitting actually hit, at the level it happens.
+
+    `codex exec` on a round-one revision prompt did not answer within the ceiling —
+    reproduced from the case record at 600s, and again at 1200s from the repository
+    the sitting was about. What matters for the record is that the ceiling raises
+    something an operator can read, and does not leave the process behind.
+    """
+    from avfd.agents.cli_common import run_command
+
+    with pytest.raises(RuntimeError) as caught:
+        await run_command(["python3", "-c", "import time; time.sleep(30)"], timeout=0.2)
+
+    assert str(caught.value) == "Command timed out: python3"
+    assert describe_failure(caught.value) == "RuntimeError: Command timed out: python3"
+
+
+@pytest.mark.asyncio
+async def test_the_ceiling_a_member_hits_reaches_the_record_intact(tmp_path):
+    """End to end, with the exact text `run_command` raises."""
+    class Silent(FakeAgent):
+        async def revise(self, context, problem, own, challenges):
+            raise RuntimeError("Command timed out: codex")
+
+    agents = [FakeAgent("claude", "Adopt X"), Silent("codex", "Adopt Y")]
+
+    with pytest.raises(QuorumError) as caught:
+        await Committee(agents, root=tmp_path, min_quorum=2).consider("problem")
+
+    assert "codex failed during revision: RuntimeError: Command timed out: codex" in str(caught.value)
+    withdrawn = [e for e in membership_of(tmp_path, caught.value.case_id)["events"] if e["event"] == "withdrawn"]
+    assert withdrawn[0]["reason"] == "RuntimeError: Command timed out: codex"
+    assert withdrawn[0]["round"] == 1 and withdrawn[0]["phase"] == "revision"

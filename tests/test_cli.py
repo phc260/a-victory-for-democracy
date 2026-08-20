@@ -292,3 +292,35 @@ def test_doctor_reports_standing_alongside_capability(monkeypatch):
     assert result.exit_code == 0, result.output
     assert "not appointed" in result.output
     assert "Capability determines who may serve" in result.output
+
+
+def test_a_collapsed_sitting_tells_the_operator_what_failed_and_where_to_read_it(tmp_path, monkeypatch):
+    """The terminal is where this is first read, so the diagnosis has to survive to it.
+
+    Including the brackets: an adapter's message is provider text like any other, and
+    rich eats a lowercase bracketed word as a style tag.
+    """
+    from fakes import FakeAgent
+
+    class Failing(FakeAgent):
+        async def revise(self, context, problem, own, challenges):
+            raise ValueError("did not return valid JSON [see stdout] near line 3")
+
+    monkeypatch.setattr(cli, "default_agents", lambda: [NoteFake("a"), Failing("b", "X")])
+
+    # Wide, so the assertions are about what was printed rather than where rich wrapped it.
+    result = runner.invoke(cli.app, [
+        "consider", "a problem", "--quorum", "2", "--question-type", "general", "--root", str(tmp_path),
+    ], env={"COLUMNS": "200"})
+
+    assert result.exit_code == 2
+    assert "b failed during revision" in result.output
+    assert "ValueError: did not return valid JSON [see stdout] near line 3" in result.output, \
+        "the adapter's own words, escaped rather than swallowed"
+    assert "membership.json" in result.output
+    assert str(case_dir(tmp_path)) in result.output
+
+    record = json.loads((case_dir(tmp_path) / "membership.json").read_text())
+    withdrawn = [e for e in record["events"] if e["event"] == "withdrawn"]
+    assert [(e["member"], e["round"], e["phase"]) for e in withdrawn] == [("b", 1, "revision")]
+    assert record["roster"]["participating_members"] == ["a"]

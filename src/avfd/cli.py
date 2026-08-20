@@ -608,7 +608,14 @@ def consider(
         try:
             report = await committee.consider(statement, roster=roster)
         except QuorumError as exc:
-            console.print(f"[red]{exc}[/red]")
+            # The message now carries whatever the adapter raised, which is text an
+            # agent produced: escaped, or rich eats the bracketed half of it.
+            console.print(f"[red]{escape(str(exc))}[/red]")
+            if exc.case_path is not None:
+                console.print(
+                    f"[dim]The proceeding stopped here. Record: {exc.case_path}"
+                    f" (see membership.json for who left, when, and why)[/dim]"
+                )
             raise typer.Exit(2)
         print_outcome(console, report)
 
