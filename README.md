@@ -284,7 +284,9 @@ also where a future budget would go:
 CommitteePolicy(
     excluded_members={"claude": "reserved for implementation work..."},
     allowed_members=frozenset(),
-    max_rounds=None,      # a ceiling on rounds; policy may spend less, never more
+    # A ceiling the policy may lower and never raise. `max_witness_calls=None` is
+    # unbounded; `0` is a real limit meaning no witness may be called.
+    limits=DeliberationLimits(max_rounds=3, max_witness_calls=None),
     token_budget=None,    # recorded in the case file, NOT enforced yet
 )
 ```

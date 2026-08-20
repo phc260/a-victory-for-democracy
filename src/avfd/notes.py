@@ -72,8 +72,37 @@ def check_eligible(report: FinalReport) -> None:
         )
 
 
+def carried_motion(report: FinalReport) -> str:
+    """The motion every participating member voted for, or "" if they voted on none.
+
+    Unanimity is a fact about the ballots, not about the prose. `tally_votes` forms
+    blocs on motion identity precisely so that two members wanting the same thing in
+    different words are one bloc — reading the agreement back off the wording would
+    undo that at the last step, and refuse a note to exactly the cases motions were
+    introduced to make legible.
+
+    Deliberately strict: every participating member must appear in the majority, and
+    nobody may dissent. A member that abstained, or that is not accounted for in the
+    tally, is not a member that agreed.
+    """
+    tally = report.tally
+    if tally is None or not tally.majority_motion or tally.dissenting_members:
+        return ""
+    if set(tally.majority_members) != set(report.participating_agents):
+        return ""
+    text = next((m.text for m in report.motions if m.id == tally.majority_motion), "")
+    # The register is authoritative for the wording; the tally's recommendation is
+    # the mover's prose, and stands in only for a report that carries no register.
+    return text or tally.majority_recommendation or ""
+
+
 def verify_shared_recommendation(report: FinalReport) -> str:
-    """Confirm the recorded status is backed by an actually shared recommendation."""
+    """Confirm the recorded status is backed by something actually shared.
+
+    Two ways a Committee can share a conclusion, checked in that order: it voted for
+    one motion, or — for a report from before motions existed, or one whose members
+    moved nothing — it left one recommendation in one form of words.
+    """
     if not report.participating_agents:
         raise FalseUnanimityError(f"Case {report.case_id} records no participating agents")
 
@@ -83,11 +112,16 @@ def verify_shared_recommendation(report: FinalReport) -> str:
             f"Case {report.case_id} is recorded unanimous but has no final recommendation for: {', '.join(missing)}"
         )
 
+    motion = carried_motion(report)
+    if motion:
+        return motion
+
     distinct = {normalize_recommendation(report.recommendations[n]) for n in report.participating_agents}
     if len(distinct) > 1:
         raise FalseUnanimityError(
             f"Case {report.case_id} is recorded unanimous but its {len(report.participating_agents)} "
-            f"participating agents left {len(distinct)} different recommendations"
+            f"participating agents left {len(distinct)} different recommendations, "
+            f"and voted for no common motion"
         )
     return report.recommendations[report.participating_agents[0]]
 

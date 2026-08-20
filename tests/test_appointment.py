@@ -355,3 +355,12 @@ async def test_a_conflicted_nomination_reaches_the_note_with_its_warning(tmp_pat
 
     assert record.note.provenance.executors == ["coder-1"]
     assert "the Prime Minister should approve" in markdown
+
+
+def test_a_ceiling_of_zero_is_not_printed_as_no_ceiling():
+    """`max_witness_calls=0` is the tightest limit there is, and was read as its absence."""
+    from avfd.cli import render_limit
+
+    assert render_limit(None) == "unbounded"
+    assert render_limit(0) == "0", "no witness may be called — the opposite of unbounded"
+    assert render_limit(2) == "2"

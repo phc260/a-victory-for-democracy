@@ -184,6 +184,17 @@ def attachment(adapter) -> str:
     return f"[dim]{missing}[/dim]"
 
 
+def render_limit(value: int | None) -> str:
+    """How a ceiling reads in the terminal.
+
+    Only `None` is unbounded. Zero is a limit, and the strictest one there is — no
+    witness may be called — so folding it in with `None` would print the tightest
+    ceiling as the absence of one. Open Government cuts both ways: a limit that did
+    not hold must not read as one, and a limit that did must not read as unbounded.
+    """
+    return "unbounded" if value is None else str(value)
+
+
 def standing(policy: CommitteePolicy, adapter) -> str:
     """Whether policy lets this agent hold a seat, and what it is instead if not."""
     if policy.appointed(adapter.name):
@@ -473,7 +484,7 @@ def doctor(
     limits = policy.limits
     console.print(
         f"[dim]Limits: max_rounds={limits.max_rounds}"
-        f", max_witness_calls={limits.max_witness_calls or 'unbounded'}"
+        f", max_witness_calls={render_limit(limits.max_witness_calls)}"
         f"; witnesses attend on summons"
         f"; fallback to the other chamber {'authorised' if policy.allow_fallback else 'not authorised'}."
         f"[/dim]"

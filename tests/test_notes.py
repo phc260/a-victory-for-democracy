@@ -246,3 +246,65 @@ async def test_note_does_not_disturb_existing_case_records(tmp_path):
     before = (case_dir / "report.json").read_text(encoding="utf-8")
     await ratify_implementation_note([NoteFake("a"), NoteFake("b")], CASE_ID, root=tmp_path)
     assert (case_dir / "report.json").read_text(encoding="utf-8") == before
+
+
+# --- unanimity on a motion, not on a form of words --------------------------
+
+def with_motion(tmp_path, *, motion_id="M1", motion_text="Adopt the bundle",
+                majority=("a", "b"), dissenting=(), recommendations=None):
+    """A report whose members voted by motion identifier rather than by prose."""
+    case_dir = write_report(tmp_path, recommendations=recommendations or {
+        "a": "Adopt the bundle", "b": "Adopt bundle A, then B",
+    })
+    payload = json.loads((case_dir / "report.json").read_text())
+    payload["motions"] = [{
+        "id": motion_id, "text": motion_text,
+        "moved_by": list(majority), "supported_by": list(majority),
+    }]
+    payload["tally"] = {
+        "majority_members": list(majority),
+        "dissenting_members": list(dissenting),
+        "majority_recommendation": "Adopt the bundle",
+        "majority_motion": motion_id,
+        "unanimous": not dissenting,
+        "decision_rule": "strict majority",
+    }
+    (case_dir / "report.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return case_dir
+
+
+@pytest.mark.asyncio
+async def test_one_motion_in_two_forms_of_words_is_still_unanimity(tmp_path):
+    """The case motions exist for. Counting blocs by motion and then reading the
+    agreement back off the prose would refuse a note to exactly those cases."""
+    with_motion(tmp_path)
+    record = await ratify_implementation_note([NoteFake("a"), NoteFake("b")], CASE_ID, root=tmp_path)
+
+    assert record.outcome is RatificationOutcome.RATIFIED
+    assert record.note.provenance.shared_recommendation == "Adopt the bundle", \
+        "the motion's registered wording, not one member's prose"
+
+
+@pytest.mark.asyncio
+async def test_a_dissent_still_defeats_a_motion_recorded_unanimous(tmp_path):
+    with_motion(tmp_path, majority=("a",), dissenting=("b",))
+    with pytest.raises(FalseUnanimityError):
+        await ratify_implementation_note([NoteFake("a"), NoteFake("b")], CASE_ID, root=tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_a_member_outside_the_majority_defeats_it_too(tmp_path):
+    """Everyone who sat must have voted for it — an abstainer did not agree."""
+    with_motion(tmp_path, majority=("a",))
+    with pytest.raises(FalseUnanimityError) as exc:
+        await ratify_implementation_note([NoteFake("a"), NoteFake("b")], CASE_ID, root=tmp_path)
+    assert "no common motion" in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_a_report_with_no_motions_is_still_read_on_its_prose(tmp_path):
+    """v0.1.0-era reports carry no tally and no register, and must still ratify."""
+    write_report(tmp_path, recommendations={"a": "Adopt X", "b": "Adopt X"})
+    record = await ratify_implementation_note([NoteFake("a"), NoteFake("b")], CASE_ID, root=tmp_path)
+    assert record.outcome is RatificationOutcome.RATIFIED
+    assert record.note.provenance.shared_recommendation == "Adopt X"

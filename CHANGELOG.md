@@ -13,6 +13,19 @@
   A case that stops mid-deliberation now says which member left, in which round and phase,
   what was raised, and when. `case.json` still records the Committee as convened and is
   still never rewritten; the journal is what says what it became.
+- **Unanimity is read off the ballots, not the wording.** `tally_votes` forms blocs on
+  motion identity so two members wanting the same thing in different words are one bloc —
+  but the Implementation Note flow then compared normalized *prose* and raised
+  `FalseUnanimityError`, refusing a note to exactly the cases motions were introduced to
+  make legible. `carried_motion` (`notes.py`) accepts a case where every participating
+  member voted for one motion, and the note records the motion's registered wording.
+  Reports with no register are still read on their prose, so v0.1.0-era cases are
+  unaffected. Strict either way: a dissent, or a member outside the majority, still
+  defeats a recorded unanimity.
+- **A ceiling of zero no longer prints as no ceiling.** `max_witness_calls=0` is the
+  tightest limit there is and was rendered `unbounded` by `value or 'unbounded'`.
+- **The distribution version matches the runtime one.** `pyproject.toml` said 0.3.0 while
+  `avfd.__version__` — which stamps Implementation Note provenance — said 0.5.0.
 - **The failure this was written from, named.** A coding agent's round-one revision call
   did not answer within `run_command`'s 600s ceiling, and surfaced as
   `RuntimeError: Command timed out: <command>` — reproduced from the case record, and
